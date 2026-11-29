@@ -10,37 +10,7 @@ on:
     paths-ignore: ["**.md", "docs/**", "**.txt"]
   workflow_dispatch:
     inputs:
-      linux:
-    name: Linux (.tar.gz)
-    needs: test
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build one self-contained program (static, runs on any x86-64 distro)
-        run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
-          rustup target add x86_64-unknown-linux-musl
-          CC_x86_64_unknown_linux_musl=musl-gcc cargo build --release --target x86_64-unknown-linux-musl
-      - name: Package the .tar.gz
-        run: |
-          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          packaging/linux/build-tarball.sh "$VERSION" target/x86_64-unknown-linux-musl/release/fleet51 "dist/fleet51-$VERSION-linux-x86_64.tar.gz"
-          cp "dist/fleet51-$VERSION-linux-x86_64.tar.gz" dist/Fleet-51-linux.tar.gz
-      - name: Check it installs and runs
-        run: |
-          mkdir -p "$RUNNER_TEMP/t" && tar -xzf dist/Fleet-51-linux.tar.gz -C "$RUNNER_TEMP/t"
-          PREFIX="$RUNNER_TEMP/p" "$RUNNER_TEMP"/t/*/install.sh
-          export HOME="$RUNNER_TEMP/home"; mkdir -p "$HOME"
-          FLEET51_NO_SANDBOX=1 "$RUNNER_TEMP/p/bin/fleet51" up
-          "$RUNNER_TEMP/p/bin/fleet51" status
-          "$RUNNER_TEMP/p/bin/fleet51" down
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Fleet-51-linux
-          path: |
-            dist/fleet51-*-linux-x86_64.tar.gz
-
-  iso:
+      iso:
         description: "Also build the bootable ISO (slow)"
         type: boolean
         default: false
@@ -265,6 +235,34 @@ jobs:
           name: Fleet-51-windows
           path: dist/Fleet-51-windows-setup.exe
 
+  linux:
+    name: Linux (.tar.gz)
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build one self-contained program (static, runs on any x86-64 distro)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
+          rustup target add x86_64-unknown-linux-musl
+          CC_x86_64_unknown_linux_musl=musl-gcc cargo build --release --target x86_64-unknown-linux-musl
+      - name: Package the .tar.gz
+        run: |
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          packaging/linux/build-tarball.sh "$VERSION" target/x86_64-unknown-linux-musl/release/fleet51 "dist/fleet51-$VERSION-linux-x86_64.tar.gz"
+      - name: Check it installs and runs
+        run: |
+          mkdir -p "$RUNNER_TEMP/t" && tar -xzf dist/fleet51-*-linux-x86_64.tar.gz -C "$RUNNER_TEMP/t"
+          PREFIX="$RUNNER_TEMP/p" "$RUNNER_TEMP"/t/*/install.sh
+          export HOME="$RUNNER_TEMP/home"; mkdir -p "$HOME"
+          FLEET51_NO_SANDBOX=1 "$RUNNER_TEMP/p/bin/fleet51" up
+          "$RUNNER_TEMP/p/bin/fleet51" status
+          "$RUNNER_TEMP/p/bin/fleet51" down
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Fleet-51-linux
+          path: dist/fleet51-*-linux-x86_64.tar.gz
+
   iso:
     name: Bootable ISO (x86-64, for VirtualBox)
     # Not part of builds or releases any more (0.5.8 on): only when a run started by hand asks.
@@ -356,7 +354,7 @@ jobs:
             echo "v$VERSION is already released; nothing to publish."
             exit 0
           fi
-          gh release create "v$VERSION" dist/Fleet-51-macos.dmg dist/Fleet-51-windows-setup.exe dist/fleet51-$VERSION-linux-x86_64.tar.gz \
+          gh release create "v$VERSION" dist/Fleet-51-macos.dmg dist/Fleet-51-windows-setup.exe "dist/fleet51-$VERSION-linux-x86_64.tar.gz" \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Fleet-51 $VERSION" --generate-notes --latest
       - name: Attach to GitHub release (tags only)
         if: startsWith(github.ref, 'refs/tags/')
