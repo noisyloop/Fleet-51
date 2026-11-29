@@ -133,18 +133,7 @@ fn real_main() -> Result<()> {
             up(&home, "127.0.0.1:7451")?;
             let c = Client::new(&home)?;
             let url = format!("{}/?token={}", c.base, c.token);
-            let opener = if cfg!(target_os = "macos") {
-                "open"
-            } else if cfg!(windows) {
-                "explorer.exe"
-            } else {
-                "xdg-open"
-            };
-            if std::process::Command::new(opener)
-                .arg(&url)
-                .spawn()
-                .is_err()
-            {
+            if !open_window(&url) {
                 println!("Open this link in your browser: {url}");
             }
             Ok(())
@@ -293,4 +282,36 @@ fn client_cmd(home: &Home, cmd: Cmd) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Show the chat like an app: on Linux a bare browser window with no tabs or address bar (any
+/// Chromium-family browser does this with `--app`), otherwise the default browser.
+fn open_window(url: &str) -> bool {
+    use std::process::{Command, Stdio};
+    let quiet = |c: &mut Command| {
+        c.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok()
+    };
+    if cfg!(target_os = "linux") {
+        for b in [
+            "chromium",
+            "google-chrome-stable",
+            "google-chrome",
+            "brave",
+            "microsoft-edge-stable",
+            "vivaldi",
+        ] {
+            if quiet(Command::new(b).arg(format!("--app={url}"))) {
+                return true;
+            }
+        }
+        quiet(Command::new("xdg-open").arg(url))
+    } else if cfg!(target_os = "macos") {
+        quiet(Command::new("open").arg(url))
+    } else {
+        quiet(Command::new("explorer.exe").arg(url))
+    }
 }

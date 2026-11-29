@@ -1,7 +1,7 @@
 # Maintainer: build from a checkout:  cd packaging/linux && makepkg -si
 # Builds the Fleet-51 in this repository (no download), for Arch Linux and derivatives.
 pkgname=fleet51
-pkgver=0.5.8
+pkgver=0.5.9
 pkgrel=1
 pkgdesc='Your own fleet of private AI bots, running locally with Ollama'
 arch=('x86_64' 'aarch64')
@@ -12,6 +12,7 @@ makedepends=('cargo')
 optdepends=('ollama: model engine (otherwise point Fleet-51 at an Ollama you run yourself)'
             'bubblewrap: sandbox for "Run code"'
             'libnotify: desktop notifications from automations'
+            'chromium: opens Fleet-51 in its own app-style window (any Chromium-family browser works)'
             'xdg-utils: open links and folders from Fleet-51')
 options=('!lto')
 
