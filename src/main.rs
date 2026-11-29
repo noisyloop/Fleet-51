@@ -52,6 +52,8 @@ enum Cmd {
     Status,
     /// Print the link to open Fleet-51 in a browser
     Url,
+    /// Start Fleet-51 if needed and open it in your default browser
+    Open,
     /// Local models: list, download (`models pull qwen3:1.7b`), delete
     Models {
         #[command(subcommand)]
@@ -127,6 +129,26 @@ fn real_main() -> Result<()> {
             tool_mode,
         }),
         Cmd::Up { listen } => up(&home, &listen),
+        Cmd::Open => {
+            up(&home, "127.0.0.1:7451")?;
+            let c = Client::new(&home)?;
+            let url = format!("{}/?token={}", c.base, c.token);
+            let opener = if cfg!(target_os = "macos") {
+                "open"
+            } else if cfg!(windows) {
+                "explorer.exe"
+            } else {
+                "xdg-open"
+            };
+            if std::process::Command::new(opener)
+                .arg(&url)
+                .spawn()
+                .is_err()
+            {
+                println!("Open this link in your browser: {url}");
+            }
+            Ok(())
+        }
         cmd => client_cmd(&home, cmd),
     }
 }
@@ -262,7 +284,11 @@ fn client_cmd(home: &Home, cmd: Cmd) -> Result<()> {
                 println!("deleted {name}");
             }
         },
-        Cmd::Daemon { .. } | Cmd::Up { .. } | Cmd::Agent { .. } | Cmd::Extract { .. } => {
+        Cmd::Daemon { .. }
+        | Cmd::Up { .. }
+        | Cmd::Open
+        | Cmd::Agent { .. }
+        | Cmd::Extract { .. } => {
             unreachable!()
         }
     }

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Fleet-51
+Comment=Your own fleet of private AI bots, running on this computer
+Exec=fleet51 open
+Icon=fleet51
+Terminal=false
+Categories=Utility;Network;
+Keywords=AI;bots;chat;ollama;

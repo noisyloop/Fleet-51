@@ -172,7 +172,19 @@ Closing the window leaves your bots running; the alien icon in the system tray r
 has no sandbox as simple as macOS's, so code a bot runs could reach anything your account can.
 It's off unless you switch it on, after a warning. Everything else works the same.
 
-On Linux you can build from source (below) with Ollama installed.
+### Linux (Arch and others)
+
+Linux runs the same service and web interface; there is no app window, so it opens in your browser.
+
+```sh
+sudo pacman -S ollama bubblewrap libnotify xdg-utils   # Ollama = models; bubblewrap = Run code sandbox
+cd packaging/linux && makepkg -si                       # builds and installs the `fleet51` package
+fleet51 open                                            # starts Fleet-51 and opens it (also in your app menu)
+```
+
+Without Arch, `cargo build --release` and run `target/release/fleet51 open`. Optionally
+`systemctl --user enable --now fleet51` keeps the service running from login. If Ollama isn't
+installed, Fleet-51 tells you; it doesn't download one on Linux. `fleet51 url` prints the link.
 
 ## Run in a virtual machine (VirtualBox)
 
