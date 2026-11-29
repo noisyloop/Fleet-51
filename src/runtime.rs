@@ -277,7 +277,14 @@ pub fn ensure(home: &Home, report: &dyn Fn(Runtime)) -> Result<Option<Child>> {
     } else if cfg!(windows) {
         download_windows(&dir, report)?
     } else {
-        bail!("Ollama is not installed. Install it from https://ollama.com and reopen Fleet-51.");
+        bail!(
+            "Ollama is not installed. {} and reopen Fleet-51.",
+            if cfg!(target_os = "linux") {
+                "Install it (Arch: `sudo pacman -S ollama`, plus `ollama-cuda` or `ollama-rocm` for a GPU; other distros: https://ollama.com), start it with `systemctl start ollama` if you like"
+            } else {
+                "Install it from https://ollama.com"
+            }
+        );
     };
     report(Runtime::Starting);
     std::fs::create_dir_all(home.root.join("runtime"))?;

@@ -1,0 +1,42 @@
+# Maintainer: build from a checkout:  cd packaging/linux && makepkg -si
+# Builds the Fleet-51 in this repository (no download), for Arch Linux and derivatives.
+pkgname=fleet51
+pkgver=0.5.9
+pkgrel=1
+pkgdesc='Your own fleet of private AI bots, running locally with Ollama'
+arch=('x86_64' 'aarch64')
+url='https://github.com/noisyloop/Fleet-51'
+license=('MIT')
+depends=('gcc-libs' 'glibc')
+makedepends=('cargo')
+optdepends=('ollama: model engine (otherwise point Fleet-51 at an Ollama you run yourself)'
+            'bubblewrap: sandbox for "Run code"'
+            'libnotify: desktop notifications from automations'
+            'chromium: opens Fleet-51 in its own app-style window (any Chromium-family browser works)'
+            'xdg-utils: open links and folders from Fleet-51')
+options=('!lto')
+
+_src() { cd "$startdir/../.."; }
+
+prepare() { _src; cargo fetch --locked --target "$CARCH-unknown-linux-gnu"; }
+
+build() {
+  _src
+  export CARGO_TARGET_DIR="$srcdir/target"
+  cargo build --release --frozen --bin fleet51
+}
+
+check() {
+  _src
+  export CARGO_TARGET_DIR="$srcdir/target"
+  cargo test --frozen
+}
+
+package() {
+  _src
+  install -Dm755 "$srcdir/target/release/fleet51" "$pkgdir/usr/bin/fleet51"
+  install -Dm644 packaging/linux/fleet51.desktop "$pkgdir/usr/share/applications/fleet51.desktop"
+  install -Dm644 ui/icon.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/fleet51.svg"
+  install -Dm644 packaging/linux/fleet51.service "$pkgdir/usr/lib/systemd/user/fleet51.service"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

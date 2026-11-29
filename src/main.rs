@@ -52,6 +52,8 @@ enum Cmd {
     Status,
     /// Print the link to open Fleet-51 in a browser
     Url,
+    /// Start Fleet-51 if needed and open it in your default browser
+    Open,
     /// Local models: list, download (`models pull qwen3:1.7b`), delete
     Models {
         #[command(subcommand)]
@@ -127,6 +129,15 @@ fn real_main() -> Result<()> {
             tool_mode,
         }),
         Cmd::Up { listen } => up(&home, &listen),
+        Cmd::Open => {
+            up(&home, "127.0.0.1:7451")?;
+            let c = Client::new(&home)?;
+            let url = format!("{}/?token={}", c.base, c.token);
+            if !open_window(&url) {
+                println!("Open this link in your browser: {url}");
+            }
+            Ok(())
+        }
         cmd => client_cmd(&home, cmd),
     }
 }
@@ -262,9 +273,45 @@ fn client_cmd(home: &Home, cmd: Cmd) -> Result<()> {
                 println!("deleted {name}");
             }
         },
-        Cmd::Daemon { .. } | Cmd::Up { .. } | Cmd::Agent { .. } | Cmd::Extract { .. } => {
+        Cmd::Daemon { .. }
+        | Cmd::Up { .. }
+        | Cmd::Open
+        | Cmd::Agent { .. }
+        | Cmd::Extract { .. } => {
             unreachable!()
         }
     }
     Ok(())
+}
+
+/// Show the chat like an app: on Linux a bare browser window with no tabs or address bar (any
+/// Chromium-family browser does this with `--app`), otherwise the default browser.
+fn open_window(url: &str) -> bool {
+    use std::process::{Command, Stdio};
+    let quiet = |c: &mut Command| {
+        c.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok()
+    };
+    if cfg!(target_os = "linux") {
+        for b in [
+            "chromium",
+            "google-chrome-stable",
+            "google-chrome",
+            "brave",
+            "microsoft-edge-stable",
+            "vivaldi",
+        ] {
+            if quiet(Command::new(b).arg(format!("--app={url}"))) {
+                return true;
+            }
+        }
+        quiet(Command::new("xdg-open").arg(url))
+    } else if cfg!(target_os = "macos") {
+        quiet(Command::new("open").arg(url))
+    } else {
+        quiet(Command::new("explorer.exe").arg(url))
+    }
 }

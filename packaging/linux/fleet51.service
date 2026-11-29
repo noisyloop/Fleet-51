@@ -1,0 +1,11 @@
+[Unit]
+Description=Fleet-51 background service (private local AI bots)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/fleet51 daemon
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

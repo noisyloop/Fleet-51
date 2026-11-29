@@ -152,8 +152,7 @@ pub fn run(kind: Kind, folder: &Path, command: &str) -> Result<(Option<i32>, Str
     // fork bomb, a disk-filling loop) can't take the whole computer down inside the time limit.
     // The limits are generous for ordinary scripts; `ulimit` failures are ignored so the command
     // still runs where a shell can't set them. The bot's folder size is bounded elsewhere (undo).
-    let guarded =
-        format!("ulimit -u 1024 2>/dev/null; ulimit -f 4194304 2>/dev/null; {command}");
+    let guarded = format!("ulimit -u 1024 2>/dev/null; ulimit -f 4194304 2>/dev/null; {command}");
     run_program(
         Some(kind),
         folder,
@@ -422,8 +421,13 @@ mod tests {
             // Home folders are hidden behind tmpfs: no file anywhere under /home is readable
             // (the current user's own home remains only as an empty remount).
             if Path::new("/home").exists() {
-                let (_, out) = run(kind, &folder, "find /home -type f 2>/dev/null | wc -l").unwrap();
-                assert_eq!(out.trim(), "0", "files under /home are visible in the sandbox");
+                let (_, out) =
+                    run(kind, &folder, "find /home -type f 2>/dev/null | wc -l").unwrap();
+                assert_eq!(
+                    out.trim(),
+                    "0",
+                    "files under /home are visible in the sandbox"
+                );
             }
             // Code inside the sandbox can't create its own (nested) user namespace.
             let (code, _) = run(kind, &folder, "unshare -Ur true").unwrap();

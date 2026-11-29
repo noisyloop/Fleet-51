@@ -27,6 +27,14 @@ no subscription, no usage limit, and it keeps working on a plane.
 |---|---|
 | ![Create New Bot: name, alien shape and colour](docs/screenshots/new-bot.png) | ![Bot list on a phone](docs/screenshots/phone-bots.png) |
 
+## What's new in 0.5.9
+
+- **Linux release.** Download [`fleet51-0.5.9-linux-x86_64.tar.gz`](https://github.com/noisyloop/Fleet-51/releases/latest)
+  (one self-contained program, any x86-64 distro), run `./install.sh`, and open **Fleet-51** from
+  your app menu. It opens the usual chat in its own window (any Chromium-family browser) or your
+  default browser. Arch: `fleet51-bin` and `fleet51` PKGBUILDs in `packaging/linux`. See
+  [Linux](#linux-arch-and-others).
+
 ## What's new in 0.5.8
 
 - **Teams: bots that work together by themselves.** Put 2 to 6 bots in a team (**Teams › New**, or a
@@ -172,7 +180,25 @@ Closing the window leaves your bots running; the alien icon in the system tray r
 has no sandbox as simple as macOS's, so code a bot runs could reach anything your account can.
 It's off unless you switch it on, after a warning. Everything else works the same.
 
-On Linux you can build from source (below) with Ollama installed.
+### Linux (Arch and others)
+
+Linux runs the same service and chat interface as the other systems. `fleet51 open` shows it in a bare app-style window if Chromium, Chrome, Brave, Edge or Vivaldi is installed, otherwise in your default browser (no tray icon yet).
+
+Easiest: download the `.tar.gz` from the [latest release](https://github.com/noisyloop/Fleet-51/releases/latest),
+unpack it and run `./install.sh` (installs to `~/.local`, no root; `./install.sh uninstall` removes it).
+
+```sh
+sudo pacman -S ollama bubblewrap libnotify xdg-utils chromium   # models, Run code sandbox, notifications, app-style window
+fleet51 open                                            # starts Fleet-51 and opens it (also in your app menu)
+```
+
+On Arch you can use a package instead: `cd packaging/linux/bin && updpkgsums && makepkg -si`
+(`fleet51-bin`, the release download) or `cd packaging/linux && makepkg -si` (`fleet51`, built from
+this checkout, needs Rust).
+
+Without Arch, `cargo build --release` and run `target/release/fleet51 open`. Optionally
+`systemctl --user enable --now fleet51` keeps the service running from login. If Ollama isn't
+installed, Fleet-51 tells you; it doesn't download one on Linux. `fleet51 url` prints the link.
 
 ## Run in a virtual machine (VirtualBox)
 
