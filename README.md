@@ -5,7 +5,7 @@
 <p align="center">
   <a href="https://github.com/noisyloop/Fleet-51/actions/workflows/build.yml"><img src="https://github.com/noisyloop/Fleet-51/actions/workflows/build.yml/badge.svg?branch=main" alt="Build status"></a>
   <a href="https://github.com/noisyloop/Fleet-51/releases/latest"><img src="https://img.shields.io/github/v/release/noisyloop/Fleet-51?label=release" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows-blue" alt="macOS and Windows">
+  <img src="https://img.shields.io/badge/platform-Linux-blue" alt="Linux">
   <img src="https://img.shields.io/badge/runs-100%25%20local-brightgreen" alt="Runs 100% local">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license"></a>
   <img src="https://img.shields.io/badge/push-%2351-8a2be2" alt="Push #51">
@@ -14,7 +14,7 @@
 <p align="center"><b>Your own fleet of alien AI bots, running privately on your computer.</b><br>
 Create a bot, give it a name and a face, pick a free model, and chat. Run as many as you like at once.</p>
 
-<p align="center"><a href="https://github.com/noisyloop/Fleet-51/releases/latest/download/Fleet-51-macos.dmg"><b>Download for Mac</b></a> · <a href="https://github.com/noisyloop/Fleet-51/releases/latest/download/Fleet-51-windows-setup.exe"><b>Download for Windows</b></a> · free and open source</p>
+<p align="center"><a href="https://github.com/noisyloop/Fleet-51/releases/latest/download/fleet51-0.6.0-linux-x86_64.tar.gz"><b>Download for Linux (x86-64)</b></a> · free and open source</p>
 
 **Why local bots?** Your chats, files and automations never leave your computer. There's no account,
 no subscription, no usage limit, and it keeps working on a plane.
@@ -67,7 +67,7 @@ no subscription, no usage limit, and it keeps working on a plane.
   (one self-contained program, any x86-64 distro), run `./install.sh`, and open **Fleet-51** from
   your app menu. It opens the usual chat in its own window (any Chromium-family browser) or your
   default browser. Arch: `fleet51-bin` and `fleet51` PKGBUILDs in `packaging/linux`. See
-  [Linux](#linux-arch-and-others).
+  [Linux](#install-on-linux).
 
 ## What's new in 0.5.8
 
@@ -175,50 +175,11 @@ no subscription, no usage limit, and it keeps working on a plane.
 - **Tidy up:** right-click a bot to clear its chat or delete it. Automation history can be deleted run
   by run or all at once.
 
-## Install on a Mac
+## Install on Linux
 
-1. Download **[Fleet-51-macos.dmg](https://github.com/noisyloop/Fleet-51/releases/latest/download/Fleet-51-macos.dmg)**
-   (or pick a version from [Releases](https://github.com/noisyloop/Fleet-51/releases)).
-2. Open it and drag **Fleet-51** to Applications.
-3. The app isn't signed by Apple yet, so the first time right-click it › **Open** › **Open**, or run:
-   ```bash
-   xattr -dr com.apple.quarantine /Applications/Fleet-51.app
-   ```
-4. Open Fleet-51. The first launch sets everything up by itself:
-   - it uses Ollama if you already have it; otherwise it downloads Ollama (about 175 MB) and checks it
-     against a SHA-256 built into Fleet-51;
-   - it asks which first model to download (qwen3:1.7b, about 1.4 GB, is recommended; there are
-     smaller ones), showing your free disk space, or you can skip and choose later in **Models**;
-   - it opens your first bot, **Fleet**.
+`fleet51 open` shows it in a bare app-style window if Chromium, Chrome, Brave, Edge or Vivaldi is installed, otherwise in your default browser (no tray icon yet).
 
-   Once it's running, Fleet-51 offers **qwen3:4b** (2.5 GB) if it fits, which is much better at
-   files and code; any Mac with 8 GB of memory runs it.
-
-Closing the window leaves your bots running in the background. **Fleet-51 › Quit and Stop Bots**
-(⌥⌘Q) stops everything. Updating is just installing a newer `.dmg`, even while Fleet-51 runs: the
-new version takes over from the old one within seconds and keeps your bots and chats.
-
-## Install on Windows
-
-1. Download **[Fleet-51-windows-setup.exe](https://github.com/noisyloop/Fleet-51/releases/latest/download/Fleet-51-windows-setup.exe)**
-   (Windows 10 or 11, 64-bit).
-2. Run it. It installs for your user only, no administrator rights needed. The installer isn't signed
-   yet, so Windows may say "Windows protected your PC": choose **More info › Run anyway**.
-3. Fleet-51 opens and sets itself up the first time: it uses Ollama if you have it, otherwise it
-   downloads the parts of Ollama it needs (about 40 MB), checks every file against a SHA-256 built
-   into Fleet-51, then asks which first model to download (from about 0.5 GB), or lets you skip
-   and choose later.
-
-Closing the window leaves your bots running; the alien icon in the system tray reopens it, and
-**Quit and Stop Bots** there stops everything. On Windows, **Run code** isn't sandboxed yet: Windows
-has no sandbox as simple as macOS's, so code a bot runs could reach anything your account can.
-It's off unless you switch it on, after a warning. Everything else works the same.
-
-### Linux (Arch and others)
-
-Linux runs the same service and chat interface as the other systems. `fleet51 open` shows it in a bare app-style window if Chromium, Chrome, Brave, Edge or Vivaldi is installed, otherwise in your default browser (no tray icon yet).
-
-Easiest: download the `.tar.gz` from the [latest release](https://github.com/noisyloop/Fleet-51/releases/latest),
+Easiest: download **[fleet51-0.6.0-linux-x86_64.tar.gz](https://github.com/noisyloop/Fleet-51/releases/latest/download/fleet51-0.6.0-linux-x86_64.tar.gz)** (any x86-64 distro),
 unpack it and run `./install.sh` (installs to `~/.local`, no root; `./install.sh uninstall` removes it).
 
 ```sh
