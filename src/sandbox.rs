@@ -276,6 +276,10 @@ pub fn run_program(
         .env("TEMP", &tmp)
         .env("TMP", &tmp)
         .env("LANG", "en_US.UTF-8")
+        // Output arrives as it is printed, so a program stopped at the time limit still shows
+        // what it did.
+        .env("PYTHONUNBUFFERED", "1")
+        .env("PYTHONDONTWRITEBYTECODE", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -364,10 +368,17 @@ pub fn run_program(
         text.push_str("\n… [output truncated]");
     }
     match status {
-        None => bail!(
-            "stopped after {} seconds (time limit). Output so far:\n{text}",
-            TIMEOUT.as_secs()
-        ),
+        None => {
+            bail!(
+            "it was still running after {} seconds, so it was stopped. A server, an endless loop \
+             or a program waiting for typed input does this. Test a server in one command that \
+             starts it in the background, requests it and stops it (python3 app.py & sleep 2; \
+             curl -s http://127.0.0.1:8000/; kill $!), and give input with a pipe \
+             (printf 'yes\\n' | python3 app.py). Output so far:\n{}",
+            TIMEOUT.as_secs(),
+            if text.trim().is_empty() { "(none)" } else { &text }
+        )
+        }
         Some(s) => Ok((s.code(), text)),
     }
 }
@@ -429,9 +440,48 @@ mod tests {
                     "files under /home are visible in the sandbox"
                 );
             }
+            // A bot can test a server it wrote: loopback works inside the sandbox (only the
+            // outside world is cut off), started in the background and stopped in one command.
+            if Command::new("python3").arg("--version").output().is_ok() {
+                let (_, out) = run(
+                    kind,
+                    &folder,
+                    "python3 -m http.server 8765 >/dev/null 2>&1 & sleep 1; python3 -c \"import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8765/').status)\"; kill $!",
+                )
+                .unwrap();
+                assert!(out.contains("200"), "loopback server not reachable: {out}");
+            }
+            // A bot can test a server it wrote within one command: it listens and answers on
+            // the sandbox's own loopback (nothing outside can reach it).
+            if Path::new("/usr/bin/python3").exists() {
+                let (_, out) = run(
+                    kind,
+                    &folder,
+                    "python3 -m http.server 18451 --bind 127.0.0.1 >/dev/null 2>&1 & sleep 1; python3 -c \"import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:18451/').status)\"; kill $!",
+                )
+                .unwrap();
+                assert!(
+                    out.contains("200"),
+                    "a server could not be tested in the sandbox: {out}"
+                );
+            }
             // Code inside the sandbox can't create its own (nested) user namespace.
             let (code, _) = run(kind, &folder, "unshare -Ur true").unwrap();
             assert_ne!(code, Some(0), "nested user namespaces are allowed");
+            // No internet, but a server can be started and requested on loopback in one
+            // command, which is how bots are told to test one.
+            if Command::new("python3").arg("-V").output().is_ok()
+                && Command::new("curl").arg("-V").output().is_ok()
+            {
+                let (_, out) = run(
+                    kind,
+                    &folder,
+                    "python3 -m http.server 8765 >/dev/null 2>&1 & sleep 1; \
+                     curl -s -o /dev/null -w 'status %{http_code}' http://127.0.0.1:8765/; kill $!",
+                )
+                .unwrap();
+                assert!(out.contains("status 200"), "server not reachable: {out}");
+            }
         }
         let _ = std::fs::remove_dir_all(&base);
     }

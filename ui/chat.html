@@ -25,6 +25,7 @@
         </button>
       </div>
       <nav class="bots" id="bots"></nav>
+      <button type="button" class="dl-tray" id="dl-tray" hidden title="Downloads: open Models"></button>
       <div class="side-bottom">
         <button class="pill" id="btn-autos">
           <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M13 3L5 13.5h6L10 21l8-10.5h-6L13 3z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
@@ -48,6 +49,8 @@
           <select id="model-select" aria-label="Model"></select>
         </label>
         <span class="cloud-note" id="cloud-note" role="note" hidden>☁ Cloud</span>
+        <span class="fit" id="fit-note" role="note" hidden></span>
+        <span class="fit tight" id="tools-note" role="note" hidden title="This model can't call tools the usual way. Fleet-51 asks it to write them as text, which small models often get wrong: files may not be written and code may not run. For files and code, use a model with tool calling, such as qwen3 or qwen2.5-coder.">Limited tools</span>
         <button class="pill small" id="btn-think" aria-pressed="true" hidden>Think: on</button>
         <button class="pill small" id="btn-code" aria-pressed="false" hidden>Run code: off</button>
         <span class="spacer"></span>
@@ -81,6 +84,9 @@
         </button>
         <input type="file" id="file-input" multiple hidden>
         <textarea id="input" rows="1" placeholder="Message" aria-label="Message"></textarea>
+        <button class="send stop" id="btn-stop" type="button" aria-label="Stop this reply" title="Stop this reply (the bot keeps the conversation)" hidden>
+          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg>
+        </button>
         <button class="send" id="send" type="submit" aria-label="Send">
           <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>
@@ -207,6 +213,7 @@
             <option value="40">40 turns</option>
           </select>
         </label>
+        <p class="offline-note" id="team-warn" hidden></p>
         <p class="muted small-note">The bots take turns by themselves until one says the goal is done or the turns run out. Each one keeps its own folder and settings (Run code, Think); teammates only see what it says. You can join in or stop it any time.</p>
       </div>
     </form>

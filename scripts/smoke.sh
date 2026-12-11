@@ -87,6 +87,42 @@ wait_for "$SCOUT" "e['type']=='text' and e['text'].startswith('Hello') and e['se
 AFTER=$(api "/api/bots/$SCOUT/messages" | json "sum(e['type']=='reasoning' for e in d)")
 [ "$BEFORE" = "$AFTER" ] || fail "reasoning appeared with Think off"
 
+step "Think: switching it doesn't restart the bot; a model without a thinking mode still answers"
+SPAWNS=$(api "/api/bots/$SCOUT/messages" | json "sum(e['type']=='spawned' for e in d)")
+api "/api/bots/$SCOUT/think" '{"think":true}' >/dev/null
+api "/api/bots/$SCOUT/think" '{"think":false}' >/dev/null
+[ "$(api "/api/bots/$SCOUT/messages" | json "sum(e['type']=='spawned' for e in d)")" = "$SPAWNS" ] || fail "switching Think restarted the bot"
+PLAINBOT=$(api /api/bots '{"name":"Plain","shape":"gem","color":"blue"}' | json 'd["id"]')
+api "/api/bots/$PLAINBOT/model" '{"model":"plain:1b"}' >/dev/null
+api "/api/bots/$PLAINBOT/think" '{"think":true}' >/dev/null
+api "/api/bots/$PLAINBOT/messages" '{"text":"hello plain"}' >/dev/null
+wait_for "$PLAINBOT" "e['type']=='text' and 'Hello from plain:1b' in e['text']"
+api "/api/bots/$PLAINBOT/messages" | json "[e for e in d if e['type']=='turn_done' and not e['ok']]" | grep -q "^\[\]$" || fail "a model without thinking failed with Think on"
+[ "$(api /api/models | json "[m['thinking'] for m in d['installed'] if m['name']=='plain:1b'][0]")" = "False" ] || fail "thinking capability not reported"
+api "/api/bots/$PLAINBOT/delete" '{}' >/dev/null
+
+step "Progress: a reply on its way says what the bot is doing (live, not saved)"
+curl -sN -H "Authorization: Bearer $(cat "$FLEET51_HOME/token")" "http://127.0.0.1:$PORT/api/stream" > "$WORK/stream.txt" & STREAM_PID=$!
+sleep 0.5
+api "/api/bots/$SCOUT/messages" '{"text":"tell me something"}' >/dev/null
+wait_for "$SCOUT" "e['type']=='text' and e['text'].startswith('Hello') and e['seq']>$(api "/api/bots/$SCOUT/messages" | json "d[-1]['seq']")"
+sleep 0.5; kill "$STREAM_PID" 2>/dev/null || true
+grep -q '"kind":"progress"' "$WORK/stream.txt" || fail "no progress on the live stream"
+grep -q '"phase":"writing"' "$WORK/stream.txt" || fail "no writing phase reported"
+api "/api/bots/$SCOUT/messages" | grep -q '"type":"progress"' && fail "progress was saved in the chat"
+
+step "Stop: a long reply is stopped, the bot carries on with the next message"
+LAST=$(api "/api/bots/$SCOUT/messages" | json "d[-1]['seq']")
+api "/api/bots/$SCOUT/messages" '{"text":"take your time"}' >/dev/null
+wait_for "$SCOUT" "e['type']=='prompt_acked' and e['seq']>$LAST"
+sleep 1
+api "/api/bots/$SCOUT/stop" '{}' >/dev/null
+wait_for "$SCOUT" "e['type']=='cancelled' and e['seq']>$LAST"
+sleep 1
+api "/api/bots/$SCOUT/messages" | json "[e for e in d if e['seq']>$LAST and e['type']=='text']" | grep -q "^\[\]$" || fail "the stopped reply still arrived"
+api "/api/bots/$SCOUT/messages" '{"text":"are you back?"}' >/dev/null
+wait_for "$SCOUT" "e['type']=='text' and e['text'].startswith('Hello') and e['seq']>$LAST"
+
 step "Long replies: the model gets a big context, and a cut-off reply says so"
 api "/api/bots/$SCOUT/messages" '{"text":"what is your context size?"}' >/dev/null
 wait_for "$SCOUT" "e['type']=='text' and e['text'].startswith('My context is') and int(e['text'].split()[3]) >= 8192"
@@ -100,6 +136,13 @@ wait_for "$SCOUT" "e['type']=='text' and 'wrote notes.md' in e['text']"
 api "/api/bots/$SCOUT/messages" '{"text":"escape please"}' >/dev/null
 wait_for "$SCOUT" "e['type']=='text' and 'outside your folder' in e['text']"
 [ ! -e "$FLEET51_BOTS_DIR/escaped.txt" ] || fail "bot wrote outside its folder"
+
+step "Tools: messy JSON from a small model still writes the file; a call made over and over is stopped"
+api "/api/bots/$SCOUT/messages" '{"text":"messy json please"}' >/dev/null
+wait_for "$SCOUT" "e['type']=='text' and 'wrote app.py (2 lines' in e['text']"
+[ "$(cat "$FLEET51_BOTS_DIR/Scout/app.py")" = "$(printf 'print(1)\nprint(2)')" ] || fail "app.py not written from messy JSON"
+api "/api/bots/$SCOUT/messages" '{"text":"repeat yourself"}' >/dev/null
+wait_for "$SCOUT" "e['type']=='text' and 'already made this exact call' in e['text']"
 
 step "Undo: a reply that changed files can be undone"
 api "/api/bots/$SCOUT/messages" '{"text":"break it"}' >/dev/null
@@ -200,6 +243,18 @@ team "$TEAM" "['messages'][-1]['text']" | grep -q "says the goal is done" || { a
 api "/api/teams/$TEAM/delete" '{}' >/dev/null
 [ "$(api /api/teams | json 'len(d)')" = "0" ] || fail "team not deleted"
 
+step "Teams: Stop interrupts the bot that is speaking, and Continue gives it its turn again"
+T=$(api /api/teams "{\"name\":\"Slow\",\"goal\":\"do it slowly\",\"members\":[\"$FLEET\",\"$SCOUT\"],\"max_turns\":2}" | json 'd["id"]')
+for _ in $(seq 50); do [ "$(team "$T" "['current']")" = "$FLEET" ] && break; sleep 0.2; done
+sleep 1
+api "/api/teams/$T/stop" '{}' >/dev/null
+for _ in $(seq 25); do [ "$(team "$T" "['current']")" = "None" ] && break; sleep 0.2; done
+[ "$(team "$T" "['current']")" = "None" ] || { api /api/teams; fail "Stop waited for the speaking bot"; }
+[ "$(team "$T" "['status']")" = "stopped" ] || fail "team not stopped"
+[ "$(team "$T" "['turns']")" = "0" ] || fail "an interrupted turn was counted"
+team "$T" "['messages']" | grep -q "y\{50\}" && fail "the interrupted reply reached the team chat"
+api "/api/teams/$T/delete" '{}' >/dev/null
+
 step "Teams: a failed or empty reply is tried once more; a bot that keeps failing stops the team"
 said() { api /api/teams | json "' '.join(m['name'] for m in [t for t in d if t['id']=='$1'][0]['messages'] if m['from']!='system')"; }
 notes() { api /api/teams | json "' | '.join(m['text'] for m in [t for t in d if t['id']=='$1'][0]['messages'] if m['from']=='system')"; }
@@ -239,6 +294,15 @@ wait_for "$SCOUT" "e['type']=='text' and e['text'].startswith('Hello') and e['se
 
 step "Models: free space is known, and a bot on a missing model takes the next one downloaded"
 [ "$(api /api/models | json "d['free_bytes'] > 0 and all(s['bytes'] for s in d['suggested'])")" = "True" ] || fail "free space or model sizes missing"
+[ "$(api /api/models | json "d['hardware']['ram_total'] > 0 and all(m['fit']['verdict'] for m in d['installed'] if not m['cloud']) and all(s['fit'] for s in d['suggested'])")" = "True" ] || { api /api/models; fail "no hardware or fit verdicts"; }
+api /api/models | json "[m['fit'] for m in d['installed'] if m['name']=='gemma4:e4b'][0]"
+api /api/models | json "[m['used_by'] for m in d['installed'] if m['name']=='qwen3:1.7b'][0]" | grep -q "Fleet" || fail "used_by missing"
+# Deleting a model a bot uses moves the bot to another model.
+api "/api/bots/$SCOUT/model" '{"model":"qwen3:0.6b"}' >/dev/null
+OUT=$(api /api/models/delete '{"name":"qwen3:0.6b"}')
+echo "$OUT"
+echo "$OUT" | grep -q '"switched":\["Scout"\]' && echo "$OUT" | grep -q '"to":"qwen3:1.7b"' || fail "the bot was not moved off the deleted model"
+[ "$(api /api/bots | json "[b['model'] for b in d if b['id']=='$SCOUT'][0]")" = "qwen3:1.7b" ] || fail "Scout still on the deleted model"
 api "/api/bots/$SCOUT/model" '{"model":"not-downloaded:1b"}' >/dev/null
 api /api/models/pull '{"name":"tinydolphin"}' >/dev/null
 for _ in $(seq 100); do [ "$(api /api/bots | json "[b['model'] for b in d if b['id']=='$SCOUT'][0]")" = "tinydolphin" ] && break; sleep 0.2; done

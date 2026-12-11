@@ -27,6 +27,40 @@ no subscription, no usage limit, and it keeps working on a plane.
 |---|---|
 | ![Create New Bot: name, alien shape and colour](docs/screenshots/new-bot.png) | ![Bot list on a phone](docs/screenshots/phone-bots.png) |
 
+## What's new in 0.6.0
+
+- **Know before you download whether a model fits.** Models shows what this computer has
+  (memory, and on Linux NVIDIA or AMD graphics cards) and gives every model, suggestion and
+  Hugging Face size a verdict: *fits on graphics card*, *fits in memory*, *tight: close other
+  apps* or *too big for this computer*, with how much it needs and roughly how fast it will be.
+  A bot on a model that is too big says so next to its model menu.
+- **Replies show what the bot is doing.** While a reply is on its way you see whether the model is
+  loading, reading the conversation, thinking or writing, with the text as it arrives, so a big
+  slow model no longer looks stuck. A new **Stop** button (■) ends a reply at once; the bot keeps
+  the conversation.
+- **Think on/off fixed.** Switching Think no longer restarts the bot (which used to interrupt a
+  reply, or a team's turn); it applies from your next message. Think is only asked of models that
+  have a thinking mode (others used to fail or ignore it) and shows *n/a* for those that don't;
+  reasoning that some Hugging Face models write inline is kept out of the answer.
+- **Teams don't get stuck on big models.** Stop interrupts the bot that is speaking straight away
+  (Continue gives it its turn again), long conversations are trimmed to fit the model instead of
+  slowing every turn down, models stay loaded between turns, and a model that goes silent for
+  5 minutes is given up on and tried once more. Creating a team warns when its models are too big
+  or too many to share memory.
+- **Better at code.** Bots are told how the sandbox works (no internet, no typed input, a 60-second
+  limit) and how to test a server they wrote in one command on the sandbox's own loopback. Tool
+  calls with broken JSON (common with small models writing code) are repaired, or the bot is told
+  what was wrong instead of the file silently not being written; other names for the tools
+  (`bash`, `create_file`…) work; a bot repeating the same call is stopped; models with limited
+  tool use are flagged. Python output is unbuffered, so a script stopped at the time limit still
+  shows what it printed.
+- **Downloads and deleting models.** Downloads show overall progress, speed and time left (also
+  under the bot list), and a dropped connection is retried by itself. **Delete** works for any
+  model, including one in use: its bots move to another downloaded model. **Test** shows its result
+  in the list, next to Delete.
+- **Ports.** If another program has Fleet-51's port (7451) or its Ollama port (11435), Fleet-51
+  picks a free one instead of failing to start.
+
 ## What's new in 0.5.9
 
 - **Linux release.** Download [`fleet51-0.5.9-linux-x86_64.tar.gz`](https://github.com/noisyloop/Fleet-51/releases/latest)
