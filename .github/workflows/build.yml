@@ -322,8 +322,8 @@ jobs:
 
   release:
     name: Release
-    # Releases carry the Linux, Mac and Windows apps; the ISO is no longer part of them.
-    needs: [test, linux, macos, windows]
+    # Releases carry the Linux build only; the Mac, Windows and ISO jobs don't hold them up.
+    needs: [test, linux]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
@@ -354,13 +354,11 @@ jobs:
             echo "v$VERSION is already released; nothing to publish."
             exit 0
           fi
-          gh release create "v$VERSION" dist/Fleet-51-macos.dmg dist/Fleet-51-windows-setup.exe "dist/fleet51-$VERSION-linux-x86_64.tar.gz" \
+          gh release create "v$VERSION" "dist/fleet51-$VERSION-linux-x86_64.tar.gz" \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Fleet-51 $VERSION" --generate-notes --latest
       - name: Attach to GitHub release (tags only)
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/Fleet-51-macos.dmg
-            dist/Fleet-51-windows-setup.exe
             dist/fleet51-*-linux-x86_64.tar.gz
