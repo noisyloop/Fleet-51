@@ -25,6 +25,8 @@ pub const DONE: &str = "[DONE]";
 const KEEP_MESSAGES: usize = 300;
 /// Longest message passed on to a teammate, so a long reply can't swamp a small model.
 const MAX_FORWARD: usize = 4000;
+/// Why a turn ended when you stopped it.
+const STOPPED: &str = "stopped by you";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TeamMsg {
@@ -274,9 +276,10 @@ pub fn start(d: &Arc<Daemon>, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Stop after the bot that is speaking finishes (its reply still lands in the team chat).
+/// Stop now: the bot that is speaking is interrupted (a big model can take many minutes to
+/// finish), and the team pauses. Continue gives that bot its turn again.
 pub fn stop(d: &Daemon, id: &str) -> Result<()> {
-    with_team(d, id, |t| {
+    let speaking = with_team(d, id, |t| {
         if t.status == TeamStatus::Running {
             t.status = TeamStatus::Stopped;
             push(
@@ -286,8 +289,12 @@ pub fn stop(d: &Daemon, id: &str) -> Result<()> {
                 "Stopped. Press Continue to carry on.",
             );
         }
-        Ok(())
-    })
+        Ok(t.current.clone())
+    })?;
+    if let Some(bot) = speaking.and_then(|b| d.bot(&b).ok()) {
+        d.stop_reply(&bot);
+    }
+    Ok(())
 }
 
 /// You join in. A team that isn't working starts again, so your message gets an answer.
@@ -540,6 +547,27 @@ fn finish(d: &Arc<Daemon>, turn: Turn, ok: bool, summary: Option<String>, bot_st
             );
             return Ok(());
         }
+        // Interrupted by Stop (here or in the bot's own chat): its turn comes round again.
+        if !ok && bot_stopped && summary.as_deref() == Some(STOPPED) {
+            match &turn.seen_before {
+                Some(id) => t.seen.insert(bot.clone(), id.clone()),
+                None => t.seen.remove(&bot),
+            };
+            if let Some(i) = t.members.iter().position(|m| m == &bot) {
+                t.next = i;
+            }
+            t.turns = t.turns.saturating_sub(1);
+            if t.status == TeamStatus::Running {
+                t.status = TeamStatus::Stopped;
+                push(
+                    t,
+                    "system",
+                    "Fleet-51",
+                    &format!("{name} was stopped. Press Continue to give it its turn again."),
+                );
+            }
+            return Ok(());
+        }
         if !ok {
             let why = summary.unwrap_or_else(|| "the reply failed".into());
             push(
@@ -626,8 +654,14 @@ fn watch(d: &Arc<Daemon>, live: Live) {
             drop(turns);
             finish(d, r, ok, summary, false);
         }
-        // The bot stopped (deleted, or its process ended) in the middle of its turn.
-        Ev::Exited { .. } => {
+        // The bot stopped (deleted, or its process ended) in the middle of its turn, or you
+        // stopped its reply.
+        Ev::Exited { .. } | Ev::Cancelled => {
+            let why = if matches!(event.ev, Ev::Cancelled) {
+                STOPPED
+            } else {
+                "the bot stopped"
+            };
             let gone: Vec<String> = turns
                 .iter()
                 .filter(|(_, r)| r.session == session)
@@ -636,7 +670,7 @@ fn watch(d: &Arc<Daemon>, live: Live) {
             let rs: Vec<Turn> = gone.iter().filter_map(|k| turns.remove(k)).collect();
             drop(turns);
             for r in rs {
-                finish(d, r, false, Some("the bot stopped".into()), true);
+                finish(d, r, false, Some(why.into()), true);
             }
         }
         _ => {}

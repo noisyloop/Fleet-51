@@ -311,3 +311,22 @@ textarea.field { resize: vertical; min-height: 110px; }
 .hf-quants .q { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px; padding: 6px 10px; background: var(--raised); border-radius: 10px; font-size: 14px; }
 .hf-quants .q .sub { grid-column: 1; font-size: 12px; color: var(--muted); }
 .hf-quants .q button { grid-row: 1 / 3; grid-column: 2; }
+
+/* Will a model fit on this computer: a small badge, coloured by verdict. */
+.fit { font-size: 12px; padding: 3px 9px; border-radius: 999px; white-space: nowrap; cursor: help; display: inline-block; color: var(--ok); background: rgba(43,212,125,.12); }
+.fit.tight { color: #f5b83d; background: rgba(245,184,61,.12); }
+.fit.no { color: var(--danger); background: rgba(255,90,95,.12); }
+.fit.unknown { display: none; }
+.mrow .fit, .hf-quants .fit { margin-right: 6px; }
+.mrow .ok-test { color: var(--ok); }
+.mrow .bad-test { color: var(--danger); }
+.hw-note { font-size: 13px; color: var(--muted); }
+/* What a bot is doing while its reply is on the way. */
+.working { display: flex; flex-direction: column; gap: 4px; padding: 4px 0; max-width: 100%; }
+.working .phase { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+.working .phase .typing { padding: 0; }
+.working .preview { color: var(--muted); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 7.5em; overflow: hidden; border-left: 2px solid var(--border); padding-left: 10px; opacity: .85; }
+.send.stop { background: var(--raised); color: var(--text); }
+.dl-tray { margin: 6px 12px 0; padding: 8px 12px; border-radius: 12px; border: 1px solid var(--border); background: var(--panel); color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: pointer; display: flex; flex-direction: column; gap: 6px; }
+.dl-tray .bar { height: 4px; }
+.dl-tray .sub { color: var(--muted); font-size: 12px; }

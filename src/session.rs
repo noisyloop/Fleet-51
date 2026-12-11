@@ -1,5 +1,6 @@
 //! One bot = one event log on disk + one supervisor task that runs its agent process
-//! (`fleet51 agent`) and restarts it when the model or Think setting changes.
+//! (`fleet51 agent`) and restarts it when the model or Run code setting changes. Think goes
+//! with each message instead, so switching it never interrupts a reply.
 
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
@@ -30,8 +31,10 @@ pub enum Cmd {
     Stop,
     /// Stop because the daemon is handing over to a newer one; it resumes there.
     Suspend,
-    /// Pick up a new model or Think setting, keeping the conversation.
+    /// Pick up a new model or Run code setting, keeping the conversation.
     Restart,
+    /// Stop the reply on its way (and drop what is waiting), keeping the conversation.
+    Cancel,
 }
 
 enum Exit {
@@ -39,6 +42,7 @@ enum Exit {
     Stopped,
     Suspended,
     Restart,
+    Cancelled,
     SpawnFailed(String),
 }
 
@@ -221,6 +225,10 @@ async fn supervise(d: &Arc<Daemon>, s: &Arc<Session>, mut resume: Option<String>
                 resume = s.state().provider_session;
                 requeue_interrupted(s);
             }
+            Exit::Cancelled => {
+                s.emit(Ev::Cancelled);
+                resume = s.state().provider_session;
+            }
             Exit::Stopped => {
                 s.emit(Ev::Exited {
                     code: None,
@@ -319,7 +327,9 @@ async fn run_agent(
             },
             cmd = rx.recv(), if open => match cmd {
                 Some(Cmd::Prompt { id, text, automation, attachments }) => {
-                    let msg = json!({"type": "user", "automation": automation, "attachments": attachments, "message": {"role": "user", "content": [{"type": "text", "text": text}]}});
+                    // Think as it is set when the message goes to the bot.
+                    let think = s.state().think;
+                    let msg = json!({"type": "user", "think": think, "automation": automation, "attachments": attachments, "message": {"role": "user", "content": [{"type": "text", "text": text}]}});
                     let ok = match stdin.as_mut() {
                         Some(w) => w.write_all(format!("{msg}\n").as_bytes()).await.is_ok() && w.flush().await.is_ok(),
                         None => false,
@@ -333,6 +343,7 @@ async fn run_agent(
                     outcome.get_or_insert(match c {
                         Cmd::Suspend => Exit::Suspended,
                         Cmd::Restart => Exit::Restart,
+                        Cmd::Cancel => Exit::Cancelled,
                         _ => Exit::Stopped,
                     });
                     stdin = None;
@@ -375,10 +386,18 @@ fn handle_line(s: &Session, line: &str, inflight: &mut VecDeque<String>) {
         Some("system") if v["subtype"] == "notice" => {
             if let Some(m) = v["message"].as_str() {
                 s.emit(Ev::Note {
-                    level: "warn".into(),
+                    level: v["level"].as_str().unwrap_or("warn").into(),
                     message: m.into(),
                 });
             }
+        }
+        Some("system") if v["subtype"] == "progress" => {
+            let _ = s.global.send(Live::Progress {
+                session: s.id.clone(),
+                phase: v["phase"].as_str().unwrap_or("").into(),
+                chars: v["chars"].as_u64().unwrap_or(0),
+                preview: v["preview"].as_str().unwrap_or("").into(),
+            });
         }
         Some("user") if v["isReplay"] == true => {
             if let Some(id) = inflight.pop_front() {

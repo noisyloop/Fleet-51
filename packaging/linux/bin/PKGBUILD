@@ -1,7 +1,7 @@
 # Installs the prebuilt Fleet-51 from the GitHub release: no Rust needed.
 # After a release is published, run `updpkgsums` here to fill in the checksum, then `makepkg -si`.
 pkgname=fleet51-bin
-pkgver=0.5.9
+pkgver=0.6.0
 pkgrel=1
 pkgdesc='Your own fleet of private AI bots, running locally with Ollama (prebuilt)'
 arch=('x86_64')

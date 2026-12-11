@@ -100,6 +100,8 @@ pub enum Ev {
     },
     /// The chat was cleared: earlier messages are hidden and the bot starts a new conversation.
     Cleared,
+    /// You stopped the bot: the reply on its way and any messages waiting for it are dropped.
+    Cancelled,
     Note {
         level: String,
         message: String,
@@ -134,6 +136,14 @@ pub enum Live {
     /// The full list of teams, sent whenever one changes (a message, a turn, its status).
     Teams {
         teams: Vec<crate::teams::Team>,
+    },
+    /// What a bot is doing while its reply is on the way (loading, reading, thinking, writing,
+    /// tool), with the latest text. Not saved: it only matters while it is happening.
+    Progress {
+        session: String,
+        phase: String,
+        chars: u64,
+        preview: String,
     },
 }
 
@@ -292,6 +302,10 @@ impl State {
                 };
             }
             Ev::Archived => self.archived = true,
+            Ev::Cancelled => {
+                self.pending.clear();
+                self.open_turn = None;
+            }
             Ev::Cleared => {
                 self.cleared_seq = e.seq;
                 self.provider_session = None;
@@ -359,6 +373,9 @@ mod tests {
         assert!(!s.should_auto_resume());
         s.apply(&ev(6, Ev::Orphaned { generation: 2 }));
         assert!(s.should_auto_resume());
+        // Stopping drops the reply on its way and what was waiting: nothing is asked again.
+        s.apply(&ev(7, Ev::Cancelled));
+        assert!(s.pending.is_empty() && s.open_turn.is_none());
     }
 
     #[test]

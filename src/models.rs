@@ -194,7 +194,7 @@ fn fits(name: &str, needed: u64, free: u64) -> Result<()> {
     Ok(())
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct Pull {
     pub name: String,
     pub status: String,
@@ -202,6 +202,93 @@ pub struct Pull {
     pub total: u64,
     pub done: bool,
     pub error: Option<String>,
+    /// Bytes a second, averaged over the last few seconds (0 until known).
+    #[serde(default)]
+    pub speed: u64,
+    /// Seconds left at that speed, when known.
+    #[serde(default)]
+    pub eta: Option<u64>,
+}
+
+/// Whether a failed download is worth trying again by itself: the connection dropped, not a
+/// refusal (no such model, no disk space, a login needed, or the user cancelled).
+pub fn retryable(err: &str) -> bool {
+    let e = err.to_ascii_lowercase();
+    let final_ = [
+        "cancelled",
+        "disk space",
+        "not found",
+        "does not exist",
+        "file does not exist",
+        "manifest unknown",
+        "login",
+        "not a valid",
+        "unauthorized",
+        "no space",
+    ];
+    if final_.iter().any(|f| e.contains(f)) {
+        return false;
+    }
+    [
+        "connection",
+        "reset",
+        "timed out",
+        "timeout",
+        "eof",
+        "broken pipe",
+        "unexpected",
+        "ended before",
+        "temporar",
+        "tls",
+        "i/o",
+        "network",
+        "max retries",
+        "500",
+        "502",
+        "503",
+        "504",
+    ]
+    .iter()
+    .any(|r| e.contains(r))
+}
+
+/// Overall progress of a download that Ollama reports part by part, and its speed.
+#[derive(Default)]
+pub struct Meter {
+    parts: std::collections::HashMap<String, (u64, u64)>,
+    samples: std::collections::VecDeque<(std::time::Instant, u64)>,
+}
+
+impl Meter {
+    /// Record a report for one part; returns (completed, total, bytes a second) for the whole.
+    pub fn update(&mut self, part: &str, completed: u64, total: u64) -> (u64, u64, u64) {
+        if total > 0 {
+            self.parts.insert(part.to_string(), (completed, total));
+        }
+        let done: u64 = self.parts.values().map(|p| p.0).sum();
+        let all: u64 = self.parts.values().map(|p| p.1).sum();
+        let now = std::time::Instant::now();
+        self.samples.push_back((now, done));
+        while self
+            .samples
+            .front()
+            .is_some_and(|(t, _)| now.duration_since(*t).as_secs_f64() > 8.0)
+        {
+            self.samples.pop_front();
+        }
+        let speed = match (self.samples.front(), self.samples.back()) {
+            (Some((t0, b0)), Some((t1, b1))) if *t1 > *t0 && b1 >= b0 => {
+                let secs = t1.duration_since(*t0).as_secs_f64();
+                if secs >= 1.0 {
+                    ((b1 - b0) as f64 / secs) as u64
+                } else {
+                    0
+                }
+            }
+            _ => 0,
+        };
+        (done, all, speed)
+    }
 }
 
 pub fn valid_name(name: &str) -> bool {
@@ -519,19 +606,21 @@ pub fn installed() -> Result<Vec<Value>> {
     for m in v["models"].as_array().into_iter().flatten() {
         let name = m["name"].as_str().unwrap_or_default().to_string();
         // /api/show reports capabilities such as "tools"; older Ollama versions omit them.
-        let caps = agent()
-            .post(&format!("{}/api/show", ollama_root()))
-            .send_json(json!({"model": name}))
-            .ok()
-            .and_then(|mut r| r.body_mut().read_json::<Value>().ok())
-            .and_then(|s| s["capabilities"].as_array().cloned());
+        let info = crate::agent::show(&name);
+        let caps = info["capabilities"].as_array().cloned();
+        let has = |cap: &str| caps.as_ref().map(|c| c.iter().any(|x| x == cap));
+        // Memory for the conversation at the context size chats use.
+        let kv =
+            crate::agent::context_size(&info).and_then(|ctx| crate::hardware::kv_bytes(&info, ctx));
         out.push(json!({
             "name": name,
             "size": m["size"],
+            "kv_bytes": kv,
             "parameter_size": m["details"]["parameter_size"],
             "quantization": m["details"]["quantization_level"],
-            "tools": caps.as_ref().map(|c| c.iter().any(|x| x == "tools")),
-            "vision": caps.as_ref().is_some_and(|c| c.iter().any(|x| x == "vision")),
+            "tools": has("tools"),
+            "thinking": has("thinking"),
+            "vision": has("vision").unwrap_or(false),
             // Ollama "cloud" models run on Ollama's servers: your messages leave this computer.
             "cloud": m["remote_host"].is_string() || m["remote_model"].is_string()
                 || name.ends_with("-cloud") || name.ends_with(":cloud"),
@@ -556,10 +645,7 @@ pub fn pull(name: &str, mut progress: impl FnMut(&Pull) -> Result<()>) -> Result
     let mut p = Pull {
         name: name.to_string(),
         status: "starting".into(),
-        completed: 0,
-        total: 0,
-        done: false,
-        error: None,
+        ..Default::default()
     };
     for line in reader.lines() {
         let Ok(v) = serde_json::from_str::<Value>(&line?) else {
@@ -581,7 +667,20 @@ pub fn pull(name: &str, mut progress: impl FnMut(&Pull) -> Result<()>) -> Result
     bail!("download ended before Ollama reported success")
 }
 
+/// Ask Ollama to let go of a model it has loaded (so deleting it frees the memory too).
+pub fn unload(name: &str) {
+    let a: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(std::time::Duration::from_secs(20)))
+        .build()
+        .into();
+    let _ = a
+        .post(&format!("{}/api/generate", ollama_root()))
+        .send_json(json!({"model": name, "keep_alive": 0}));
+}
+
 pub fn delete(name: &str) -> Result<()> {
+    unload(name);
     let mut resp = agent()
         .delete(&format!("{}/api/delete", ollama_root()))
         .force_send_body()
@@ -628,6 +727,19 @@ mod tests {
             "{err}"
         );
         assert!(free_bytes().is_some_and(|b| b > 0), "free space unknown");
+    }
+
+    #[test]
+    fn dropped_downloads_are_retried_refusals_are_not() {
+        assert!(retryable("read tcp 1.2.3.4: connection reset by peer"));
+        assert!(retryable("download ended before Ollama reported success"));
+        assert!(retryable("max retries exceeded: EOF"));
+        assert!(!retryable("cancelled"));
+        assert!(!retryable("pull model manifest: file does not exist"));
+        assert!(!retryable("not enough disk space: x needs 5 GB"));
+        let mut m = Meter::default();
+        assert_eq!(m.update("pulling a", 10, 100), (10, 100, 0));
+        assert_eq!(m.update("pulling b", 0, 50).1, 150);
     }
 
     /// Against the real Hugging Face (needs the internet): `cargo test -- --ignored hugging_face_live`.

@@ -287,12 +287,22 @@ pub fn ensure(home: &Home, report: &dyn Fn(Runtime)) -> Result<Option<Child>> {
         );
     };
     report(Runtime::Starting);
+    // Another program already on Fleet-51's usual port (it isn't an Ollama, or it would have
+    // answered above): run Ollama on a free port instead of failing to start it.
+    let managed = if port_taken(MANAGED_ADDR) {
+        let free = free_local_port().context("finding a free port for Ollama")?;
+        eprintln!("fleet51: {MANAGED_ADDR} is taken by another program; starting Ollama on {free}");
+        format!("http://{free}")
+    } else {
+        managed
+    };
+    let managed_addr = managed.trim_start_matches("http://").to_string();
     std::fs::create_dir_all(home.root.join("runtime"))?;
     let log = std::fs::File::create(home.root.join("runtime").join("ollama.log"))?;
     let log_path = home.root.join("runtime").join("ollama.log");
     let mut cmd = Command::new(&bin);
     cmd.arg("serve")
-        .env("OLLAMA_HOST", MANAGED_ADDR)
+        .env("OLLAMA_HOST", &managed_addr)
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);
@@ -329,6 +339,23 @@ pub fn ensure(home: &Home, report: &dyn Fn(Runtime)) -> Result<Option<Child>> {
 }
 
 const START_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Whether something is already listening on `addr`.
+fn port_taken(addr: &str) -> bool {
+    use std::net::ToSocketAddrs;
+    addr.to_socket_addrs()
+        .ok()
+        .and_then(|mut a| a.next())
+        .is_some_and(|a| {
+            std::net::TcpStream::connect_timeout(&a, Duration::from_millis(500)).is_ok()
+        })
+}
+
+/// A port on 127.0.0.1 nothing is using right now.
+pub fn free_local_port() -> Result<String> {
+    let l = std::net::TcpListener::bind("127.0.0.1:0")?;
+    Ok(l.local_addr()?.to_string())
+}
 
 /// The end of Ollama's log, to say why it did not start.
 fn log_tail(path: &std::path::Path) -> String {

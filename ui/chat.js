@@ -129,6 +129,9 @@ let autos = [];
 let teams = [];
 let prompts = new Map();
 let typingEl = null;
+let hardware = null; // memory and graphics cards, from /api/models
+const progress = new Map(); // bot id → what it is doing while a reply is on its way
+const testResults = new Map(); // model → { ok, text } from its last Test
 
 function toast(msg) {
   const t = el('div', { class: 'pill', text: msg, style: 'position:fixed;left:50%;bottom:90px;transform:translateX(-50%);z-index:40' });
@@ -206,14 +209,36 @@ function hello(b) {
   $('#msgs').append(el('div', { class: 'hello' }, el('div', { class: 'big-avatar' }, avatar(b.shape, b.color, 120)), el('div', { text: `Hi, I'm ${b.name}. Ask me anything.` }), el('div', { class: 'muted', text: `Running ${b.model || 'a local model'} on this computer` })));
 }
 
+function modelInfo(name) { return installed.find((m) => m.name === name || m.name === name + ':latest'); }
 function renderThink() {
   const b = bot();
   const t = $('#btn-think');
   t.hidden = !b;
   if (!b) return;
-  t.setAttribute('aria-pressed', String(!!b.think));
-  t.textContent = b.think ? 'Think: on' : 'Think: off';
-  t.title = b.think ? 'The model reasons before answering (shown in the chat). Slower.' : 'Faster replies without reasoning.';
+  // Ollama says which models have a thinking mode; for the others Think would do nothing.
+  const m = modelInfo(b.model);
+  const can = !m || m.thinking !== false;
+  t.disabled = !can;
+  t.setAttribute('aria-pressed', String(can && !!b.think));
+  t.textContent = !can ? 'Think: n/a' : b.think ? 'Think: on' : 'Think: off';
+  t.title = !can ? `${b.model} has no thinking mode, so it always answers straight away. Models such as qwen3 can think first.`
+    : b.think ? 'The model reasons before answering (shown in the chat). Slower. A change applies from your next message.'
+    : 'Faster replies without reasoning. A change applies from your next message.';
+}
+// Will this bot's model fit, and can it use tools: shown next to the model menu when it matters.
+function renderFit() {
+  const b = bot();
+  const m = b && modelInfo(b.model);
+  const f = $('#fit-note');
+  const fit = m && !m.cloud && m.fit;
+  const warn = fit && (fit.verdict === 'no' || fit.verdict === 'tight');
+  f.hidden = !warn;
+  if (warn) { f.className = 'fit ' + fit.verdict; f.textContent = fit.verdict === 'no' ? '⚠ Too big for this computer' : '⚠ Tight on memory'; f.title = fit.detail; }
+  $('#tools-note').hidden = !(m && m.tools === false && !m.cloud);
+}
+function fitBadge(fit) {
+  if (!fit || fit.verdict === 'unknown') return null;
+  return el('span', { class: 'fit' + (fit.verdict === 'no' || fit.verdict === 'tight' ? ' ' + fit.verdict : ''), title: fit.detail, text: fit.label });
 }
 
 function renderCode() {
@@ -259,6 +284,8 @@ function renderCloud() {
 function renderModelSelect() {
   renderCloud();
   renderUpgrade();
+  renderThink();
+  renderFit();
   const b = bot();
   const sel = $('#model-select');
   const names = [...new Set([...(installed.map((m) => m.name)), ...(b && b.model ? [b.model] : [])])];
@@ -266,7 +293,9 @@ function renderModelSelect() {
     const p = pulls.get(n);
     const have = installed.some((m) => m.name === n);
     const cloud = installed.some((m) => m.name === n && m.cloud);
-    const label = have ? (cloud ? `${n} ☁ cloud` : n) : p && !p.done ? `${n} (downloading ${pct(p)}%)` : `${n} (not downloaded)`;
+    const m = modelInfo(n);
+    const warn = m && !m.cloud && m.fit && m.fit.verdict === 'no' ? ' — too big' : m && m.tools === false && !m.cloud ? ' — limited tools' : '';
+    const label = have ? (cloud ? `${n} ☁ cloud` : n + warn) : p && !p.done ? `${n} (downloading ${pct(p)}%)` : `${n} (not downloaded)`;
     return el('option', { value: n, selected: b && b.model === n }, label);
   }), el('option', { value: '__more' }, 'Get more models…'));
   sel.disabled = !b;
@@ -332,8 +361,9 @@ function render(e) {
       scrollDown(true);
       break;
     }
-    case 'reasoning': add(el('details', { class: 'm-reason' }, el('summary', { text: 'Reasoning' }), el('div', { class: 'm-reason-body', text: e.text }))); break;
-    case 'text': add(el('div', { class: 'm-bot' }, markdown(e.text))); break;
+    case 'reasoning': progress.delete(current); add(el('details', { class: 'm-reason' }, el('summary', { text: 'Reasoning' }), el('div', { class: 'm-reason-body', text: e.text }))); updateTyping(); break;
+    case 'text': progress.delete(current); add(el('div', { class: 'm-bot' }, markdown(e.text))); updateTyping(); break;
+    case 'cancelled': progress.delete(current); add(el('div', { class: 'm-sys', text: 'Stopped. Send a message to carry on.' })); break;
     case 'checkpoint': {
       const btn = el('button', { type: 'button', 'data-checkpoint': e.id, onclick: () => undo(e.id, btn) }, 'Undo');
       add(el('div', { class: 'm-undo' }, el('span', { text: 'Files changed in this reply' }), btn));
@@ -358,10 +388,10 @@ function render(e) {
       break;
     }
     case 'turn_done': if (!e.ok && e.summary) add(el('div', { class: 'm-error', text: friendlyError(e.summary) })); break;
-    case 'note': if (e.level === 'error' || e.level === 'warn') add(el('div', { class: 'm-error', text: e.message })); break;
+    case 'note': if (e.level === 'error' || e.level === 'warn') add(el('div', { class: 'm-error', text: e.message })); else if (e.level === 'info') add(el('div', { class: 'm-sys', text: e.message })); break;
     case 'model_changed': add(el('div', { class: 'm-sys', text: `Switched to ${e.model}` })); break;
     case 'run_code_changed': add(el('div', { class: 'm-sys', text: e.run_code ? (sandbox ? 'Running code on: only inside a sandbox, in this bot\'s folder' : 'Running code on: not sandboxed on Windows, starts in this bot\'s folder') : 'Running code off' })); break;
-    case 'think_changed': add(el('div', { class: 'm-sys', text: e.think ? 'Thinking on: replies show their reasoning' : 'Thinking off: faster replies' })); break;
+    case 'think_changed': add(el('div', { class: 'm-sys', text: e.think ? 'Thinking on, from your next message: replies show their reasoning' : 'Thinking off, from your next message: faster replies' })); break;
   }
 }
 async function undo(id, btn) {
@@ -373,21 +403,36 @@ async function undo(id, btn) {
 function friendlyError(msg) {
   if (/not found|pull/i.test(msg)) return `This model isn't downloaded yet. Pick another from the menu above, or download it in Models. (${msg})`;
   if (/compute error|llama-server/i.test(msg)) return `The model engine failed while running this model. It is often too big for this computer's memory, or newer than your Ollama; try a smaller size (quantization), another model, or update Ollama.${engine.log ? ` Details: ${engine.log}` : ''} (${msg})`;
+  if (/sent nothing for/i.test(msg)) return `The model stopped responding, so this reply was given up. It is probably too big for this computer (see Models for what fits), or the engine is stuck: try again, or pick a smaller model. (${msg})`;
   if (/lost contact|cannot reach|connection/i.test(msg)) return `The model engine is not responding. It may still be starting, or this model crashed it. (${msg})`;
   return msg;
 }
 
+// What a bot is doing while its reply is on the way, from the progress it reports.
+const PHASE = { loading: 'Loading the model into memory (big models take a while)…', reading: 'Reading the conversation…', thinking: 'Thinking…', writing: 'Writing…', tool: 'Using its tools…' };
+function workingView(p, name) {
+  const label = !p ? 'Working…' : p.phase === 'tool' ? (p.preview || PHASE.tool) : PHASE[p.phase] || 'Working…';
+  const size = p && p.phase === 'thinking' && p.chars ? ` (${p.chars.toLocaleString()} characters so far)` : '';
+  const preview = p && (p.phase === 'writing' || p.phase === 'thinking') && p.preview ? el('div', { class: 'preview', text: p.preview }) : null;
+  return [el('div', { class: 'phase' }, el('div', { class: 'typing' }, el('span'), el('span'), el('span')), el('span', { text: `${name ? name + ' · ' : ''}${label}${size}` })), preview];
+}
 function updateTyping() {
   const b = bot();
   const busy = b && (b.status === 'working' || b.pending > 0);
-  if (busy && !typingEl) {
-    typingEl = el('div', { class: 'typing', 'aria-label': 'Thinking' }, el('span'), el('span'), el('span'));
-    $('#msgs').append(typingEl);
+  $('#btn-stop').hidden = !busy;
+  if (busy) {
+    if (!typingEl) { typingEl = el('div', { class: 'working', 'aria-label': 'Working' }); $('#msgs').append(typingEl); }
+    typingEl.replaceChildren(...workingView(progress.get(b.id)).filter(Boolean));
     scrollDown();
-  } else if (!busy && typingEl) {
+  } else if (typingEl) {
     typingEl.remove();
     typingEl = null;
   }
+}
+async function stopReply() {
+  const b = bot();
+  if (!b) return;
+  try { await api(`/api/bots/${b.id}/stop`, {}); } catch (e) { toast(e.message); }
 }
 
 async function send(ev) {
@@ -486,29 +531,55 @@ function engineFooter() {
     el('div', { class: 'muted', text: bits.join(' · ') }),
     engine.log ? el('div', { class: 'muted', text: `Engine log (open it when a model fails): ${engine.log}` }) : null);
 }
-// A model much bigger than this computer's memory tends to fail while chatting (a "Compute error"),
-// or crawl. Only a warning: a graphics card with its own memory can run bigger ones.
-function heavy(bytes) { return bytes != null && memoryGb != null && bytes > memoryGb * 1e9 * 0.75; }
-const HEAVY_NOTE = () => `may be too big for this computer's ${memoryGb} GB of memory`;
+// Sizes and speeds in words.
+const mbps = (b) => b >= 1e6 ? `${(b / 1e6).toFixed(1)} MB/s` : `${Math.round(b / 1e3)} kB/s`;
+function dur(sec) {
+  if (sec < 60) return `${sec} s`;
+  if (sec < 3600) return `${Math.round(sec / 60)} min`;
+  return `${Math.floor(sec / 3600)} h ${Math.round((sec % 3600) / 60)} min`;
+}
+// A download's state in words: Ollama reports "pulling <digest>" for each part.
+function pullText(p) {
+  const st = /^pulling [0-9a-f]{6,}/.test(p.status || '') ? 'downloading' : p.status === 'pulling manifest' ? 'starting' : (p.status || 'starting');
+  const bits = [st];
+  if (p.total) bits.push(`${gb(p.completed)} of ${gb(p.total)}`);
+  if (p.speed) bits.push(mbps(p.speed));
+  if (p.eta != null && p.speed) bits.push(`about ${dur(p.eta)} left`);
+  return bits.join(' · ');
+}
+// What this computer has, for the top of Models.
+function hardwareText() {
+  if (!hardware || !hardware.ram_total) return memoryGb ? `This computer: ${memoryGb} GB of memory.` : '';
+  const ram = `${gb(hardware.ram_total)} of memory${hardware.ram_available != null ? ` (${gb(hardware.ram_available)} free)` : ''}`;
+  const gpus = (hardware.gpus || []).map((g) => `${g.name}, ${gb(g.vram_total)} (${gb(g.vram_free)} free)`);
+  return `This computer: ${ram} · ${gpus.length ? 'graphics: ' + gpus.join('; ') : 'no graphics card found, so models run on the processor'}. Each model below says whether it fits.`;
+}
 async function testModel(m, btn) {
   btn.disabled = true;
   btn.textContent = 'Testing…';
+  testResults.set(m.name, { busy: true, text: 'Testing: loading it and saying hello…' });
+  renderModelsDialog();
   try {
     const r = await api('/api/models/test', { name: m.name });
-    toast(`${m.name} works here: “${(r.reply || '(no words)').slice(0, 80)}” in ${r.seconds.toFixed(1)}s`);
-  } catch (e) { toast(`${m.name} failed: ${friendlyError(e.message)}`); }
-  btn.disabled = false;
-  btn.textContent = 'Test';
+    testResults.set(m.name, { ok: true, text: `✓ Works here: “${(r.reply || '(no words)').slice(0, 80)}” in ${r.seconds.toFixed(1)} s` });
+  } catch (e) { testResults.set(m.name, { ok: false, text: `✗ Failed: ${friendlyError(e.message)}` }); }
+  renderModelsDialog();
+  loadModels().then(renderModelsDialog);
 }
 async function deleteModel(m) {
   const size = m.cloud ? '' : ` This frees ${(m.size / 1e9).toFixed(1)} GB; you can download it again later.`;
-  if (!confirm(`Delete the model ${m.name}?${size}`)) return;
+  const users = m.used_by || [];
+  const who = users.length ? `\n\n${listWords(users)} ${users.length === 1 ? 'uses' : 'use'} it and will switch to another downloaded model.` : '';
+  if (!confirm(`Delete the model ${m.name}?${size}${who}`)) return;
   try {
-    await api('/api/models/delete', { name: m.name });
+    const r = await api('/api/models/delete', { name: m.name });
     installed = installed.filter((x) => x.name !== m.name);
+    testResults.delete(m.name);
     renderModelsDialog();
-    toast(`Deleted ${m.name}`);
-    loadModels();
+    const moved = r.switched || [];
+    toast(!moved.length ? `Deleted ${m.name}` : r.to ? `Deleted ${m.name}. ${listWords(moved)} now ${moved.length === 1 ? 'uses' : 'use'} ${r.to}.` : `Deleted ${m.name}. ${listWords(moved)} ${moved.length === 1 ? 'has' : 'have'} no model now: download one.`);
+    await loadModels();
+    await refresh();
   } catch (e) { toast(e.message); }
 }
 async function loadModels() {
@@ -518,23 +589,64 @@ async function loadModels() {
     suggested = m.suggested || [];
     freeBytes = m.free_bytes ?? null;
     keepFree = m.keep_free_bytes || keepFree;
+    hardware = m.hardware || hardware;
     for (const p of m.pulls || []) pulls.set(p.name, p);
   } catch { /* engine not ready yet */ }
   renderModelSelect();
   renderSetup();
+  renderTray();
+}
+// Downloads in progress, under the bot list; a click opens Models.
+function renderTray() {
+  const active = [...pulls.values()].filter((p) => !p.done);
+  const t = $('#dl-tray');
+  t.hidden = !active.length;
+  if (!active.length) return;
+  t.replaceChildren(...active.map((p) => el('div', {},
+    el('div', { text: `⬇ ${p.name} · ${pct(p)}%` }),
+    el('div', { class: 'bar' }, el('div', { style: `width:${pct(p)}%` })),
+    el('div', { class: 'sub', text: pullText(p) }))));
 }
 async function cancelDownload(name) {
   try { await api('/api/models/cancel', { name }); } catch (e) { toast(e.message); }
 }
-async function download(name) {
+async function download(name, fit) {
   name = name.trim();
   if (!name) return;
+  if (fit && fit.verdict === 'no' && !confirm(`${name} is too big for this computer.\n\n${fit.detail}\n\nDownload it anyway?`)) return;
   try {
     // The service turns Hugging Face links into the name Ollama downloads (hf.co/owner/repo).
     const r = await api('/api/models/pull', { name });
     name = r.pulling || name;
     pulls.set(name, { name, status: 'starting', completed: 0, total: 0, done: false }); renderModelsDialog(); renderSetup();
   } catch (e) { toast(e.message); }
+}
+// The line under a downloaded model: whether it fits, its size and abilities, who uses it, and
+// whether it is loaded right now (and where), plus its last Test.
+function installedSub(m) {
+  if (m.cloud) return CLOUD_NOTE;
+  const bits = [`${(m.size / 1e9).toFixed(1)} GB`];
+  if (m.name.startsWith('hf.co/')) bits.push('from Hugging Face');
+  if (m.vision) bits.push('sees images');
+  if (m.thinking) bits.push('can think');
+  if (m.tools === false) bits.push('limited tool use (not good for files and code)');
+  if ((m.used_by || []).length) bits.push(`used by ${listWords(m.used_by)}`);
+  if (m.loaded) { const share = m.loaded.size ? Math.round((100 * (m.loaded.size_vram || 0)) / m.loaded.size) : 0; bits.push(`loaded now, ${share >= 99 ? 'on the graphics card' : share > 0 ? `${share}% on the graphics card, the rest on the processor` : 'on the processor'}`); }
+  const t = testResults.get(m.name);
+  return [fitBadge(m.fit), ' ' + bits.join(' · '), t && !t.busy ? el('div', { class: t.ok ? 'ok-test' : 'bad-test', text: t.text }) : null];
+}
+// Size and fit of a model typed by name, looked up once (Ollama's registry knows the size).
+const sizeInfo = new Map();
+let lookUpTimer = null;
+function lookUp(name) {
+  if (sizeInfo.has(name)) return;
+  clearTimeout(lookUpTimer);
+  lookUpTimer = setTimeout(async () => {
+    if (sizeInfo.has(name) || name !== modelQuery) return;
+    sizeInfo.set(name, { loading: true });
+    try { sizeInfo.set(name, await api(`/api/models/info?name=${encodeURIComponent(name)}`)); } catch { sizeInfo.set(name, { bytes: null }); }
+    renderModelsDialog();
+  }, 500);
 }
 // Models dialog: a find box that filters both lists as you type, and downloads by exact name.
 let modelQuery = '';
@@ -547,16 +659,22 @@ function renderModelsDialog() {
   const have = (n) => installed.some((m) => m.name === n || m.name === n + ':latest');
   const row = (name, sub, action) => {
     const p = pulls.get(name);
-    return el('div', { class: 'mrow' }, el('b', { text: name }), action, el('div', { class: 'sub', text: p && !p.done ? `${p.status} · ${pct(p)}%` : p && p.error && p.error !== 'cancelled' ? `Failed: ${p.error}` : sub }), p && !p.done ? el('div', { class: 'bar' }, el('div', { style: `width:${pct(p)}%` })) : null);
+    return el('div', { class: 'mrow' }, el('b', { text: name }), action, el('div', { class: 'sub' }, p && !p.done ? `${pullText(p)} · ${pct(p)}%` : p && p.error && p.error !== 'cancelled' ? `Failed: ${p.error}` : sub), p && !p.done ? el('div', { class: 'bar' }, el('div', { style: `width:${pct(p)}%` })) : null);
   };
   const shown = suggested.filter((s) => !have(s.name) && match(`${s.name} ${s.note}`));
   const exact = q && !installed.some((m) => m.name === modelQuery) && !suggested.some((s) => s.name === modelQuery);
   const valid = /^[a-z0-9][a-z0-9._\/-]*(:[a-z0-9._-]+)?$/i.test(modelQuery);
   const hf = hfName(modelQuery);
   // Offer "download this exact name" when it looks like a real name, not a search word.
-  const byName = hf ? hfRepoRow(hf.repo, hf.quant) : exact && valid && (!shown.length || modelQuery.includes(':')) ? el('div', { class: 'mrow' }, el('b', { text: modelQuery }),
-    el('button', { type: 'button', class: 'pill', disabled: !online, onclick: () => download(modelQuery) }, 'Download'),
-    el('div', { class: 'sub', text: /cloud/.test(modelQuery) ? '☁ A cloud model: it runs on Ollama\'s servers, so chats with it leave this computer.' : 'Downloads this exact name from Ollama. Check its size first: some models are hundreds of GB.' })) : null;
+  const asked = exact && valid && !hf && (!shown.length || modelQuery.includes(':'));
+  if (asked && !/cloud/.test(modelQuery)) lookUp(modelQuery);
+  const info = asked ? sizeInfo.get(modelQuery) : null;
+  const byName = hf ? hfRepoRow(hf.repo, hf.quant) : asked ? el('div', { class: 'mrow' }, el('b', { text: modelQuery }),
+    el('button', { type: 'button', class: 'pill', disabled: !online || (info && info.bytes != null && !fits(info.bytes)), onclick: () => download(modelQuery, info && info.fit) }, info && info.fit && info.fit.verdict === 'no' ? 'Download anyway' : 'Download'),
+    el('div', { class: 'sub' }, /cloud/.test(modelQuery) ? '☁ A cloud model: it runs on Ollama\'s servers, so chats with it leave this computer.'
+      : !info || info.loading ? 'Checking its size…'
+      : info.bytes == null ? 'Downloads this exact name from Ollama. Its size could not be checked: some models are hundreds of GB.'
+      : [fitBadge(info.fit), ` ${gb(info.bytes)}${fits(info.bytes) ? '' : ` · too big for the ${gb(freeBytes)} free on this disk`}`])) : null;
   const mine = installed.filter((m) => match(`${m.name}${m.vision ? ' sees images vision' : ''}${m.cloud ? ' cloud' : ''}`));
   // The find box stays put (re-rendering it would lose focus); only the lists below change.
   if (!modelFind.isConnected) $('#models-body').replaceChildren(el('div', { class: 'custom-model' }, modelFind), modelLists);
@@ -564,16 +682,18 @@ function renderModelsDialog() {
     online ? null : el('div', { class: 'offline-note', text: "You're offline. Your downloaded models still work; downloading new ones needs the internet." }),
     byName,
     el('div', { class: 'model-list' }, el('h3', { text: 'On this computer' }),
-      mine.length ? mine.map((m) => row(m.name, m.cloud ? CLOUD_NOTE : `${(m.size / 1e9).toFixed(1)} GB${m.name.startsWith('hf.co/') ? ' · from Hugging Face' : ''}${m.vision ? ' · sees images' : ''}${m.tools === false ? ' · limited tool use' : ''}${!m.cloud && heavy(m.size) ? ` · ${HEAVY_NOTE()}` : ''}`, el('span', {}, m.cloud ? null : el('button', { type: 'button', class: 'pill', title: 'Say hello to this model to see whether it runs on this computer', onclick: (e) => testModel(m, e.currentTarget) }, 'Test'), ' ', bot() && bot().model === m.name ? el('span', { class: 'muted', text: 'in use' }) : el('button', { type: 'button', class: 'pill', onclick: () => deleteModel(m) }, 'Delete')))) : el('div', { class: 'muted', text: q && installed.length ? 'No downloaded model matches.' : 'None yet.' })),
+      hardwareText() ? el('div', { class: 'hw-note', text: hardwareText() }) : null,
+      mine.length ? mine.map((m) => row(m.name, installedSub(m), el('span', {}, m.cloud ? null : el('button', { type: 'button', class: 'pill', disabled: testResults.get(m.name)?.busy, title: 'Say hello to this model to see whether it runs on this computer', onclick: (e) => testModel(m, e.currentTarget) }, testResults.get(m.name)?.busy ? 'Testing…' : 'Test'), ' ',
+        el('button', { type: 'button', class: 'pill', title: (m.used_by || []).length ? `Used by ${listWords(m.used_by)}; they switch to another model` : 'Delete this model to free its disk space', onclick: () => deleteModel(m) }, 'Delete')))) : el('div', { class: 'muted', text: q && installed.length ? 'No downloaded model matches.' : 'None yet.' })),
     el('div', { class: 'model-list' }, el('h3', { text: 'Free models to download' }),
-      freeBytes != null ? el('div', { class: 'muted', text: `${gb(freeBytes)} free on this computer.` }) : null,
+      freeBytes != null ? el('div', { class: 'muted', text: `${gb(freeBytes)} of disk space free for models.` }) : null,
       shown.length ? shown.map((s) => {
         const p = pulls.get(s.name);
         const ok = fits(s.bytes);
         const busy = p && !p.done;
-        return row(s.name, ok ? `${s.size} · ${s.note}${heavy(s.bytes) ? ` · ${HEAVY_NOTE()}` : ''}` :`${s.size} · too big for the ${gb(freeBytes)} free here (Fleet-51 keeps ${gb(keepFree)} free)`, busy
+        return row(s.name, ok ? [fitBadge(s.fit), ` ${s.size} · ${s.note}`] : `${s.size} · too big for the ${gb(freeBytes)} free here (Fleet-51 keeps ${gb(keepFree)} free)`, busy
           ? el('button', { type: 'button', class: 'pill', onclick: () => cancelDownload(s.name) }, 'Cancel')
-          : el('button', { type: 'button', class: 'pill', disabled: !online || !ok, onclick: () => download(s.name) }, ok ? 'Download' : 'Too big'));
+          : el('button', { type: 'button', class: 'pill', disabled: !online || !ok, onclick: () => download(s.name, s.fit) }, !ok ? 'No disk space' : s.fit && s.fit.verdict === 'no' ? 'Download anyway' : 'Download'));
       }) : el('div', { class: 'muted', text: q ? 'No suggested model matches.' : 'You have them all.' })),
     hfSection(),
     engineFooter(),
@@ -618,8 +738,8 @@ function hfRepoRow(repo, quant, info) {
     return el('div', { class: 'q' }, el('b', { text: q.quant + (q.default ? ' · recommended' : '') }),
       done ? el('span', { class: 'muted', text: 'downloaded' })
         : busy ? el('button', { type: 'button', class: 'pill small', onclick: () => cancelDownload(q.name) }, `Cancel ${pct(p)}%`)
-        : el('button', { type: 'button', class: 'pill small', disabled: !online || !ok, onclick: () => download(q.name) }, !ok ? 'Too big' : heavy(q.bytes) ? 'Download anyway' : 'Download'),
-      el('span', { class: 'sub', text: `${gb(q.bytes)}${q.files > 1 ? ` in ${q.files} parts` : ''}${q.vision ? ' · sees images' : ''}${ok ? '' : ` · too big for the ${gb(freeBytes)} free here`}${ok && heavy(q.bytes) ? ` · ${HEAVY_NOTE()}` : ''}` }));
+        : el('button', { type: 'button', class: 'pill small', disabled: !online || !ok, onclick: () => download(q.name, q.fit) }, !ok ? 'No disk space' : q.fit && q.fit.verdict === 'no' ? 'Download anyway' : 'Download'),
+      el('span', { class: 'sub' }, ok ? fitBadge(q.fit) : null, ` ${gb(q.bytes)}${q.files > 1 ? ` in ${q.files} parts` : ''}${q.vision ? ' · sees images' : ''}${ok ? '' : ` · too big for the ${gb(freeBytes)} free on this disk`}`));
   })) : null;
   return el('div', { class: 'mrow hf-row' }, el('b', { text: repo }),
     quant ? el('button', { type: 'button', class: 'pill', disabled: !online, onclick: () => download(name) }, 'Download')
@@ -869,7 +989,22 @@ function drawNewTeam() {
     } }, avatar(b.shape, b.color, 40), el('span', { text: b.name }), el('span', { class: 'order', text: i >= 0 ? `${i + 1}${i === 0 ? ' · first' : ''}` : '' }));
   }));
   $('#team-count').textContent = m.length ? `· ${m.length} picked, they speak in this order` : '· pick 2 to 6';
+  const warn = teamWarning(m);
+  $('#team-warn').hidden = !warn;
+  $('#team-warn').textContent = warn || '';
   validTeam();
+}
+// Big models make teams slow or stuck: say so before starting. A model too big for this computer
+// is the worst; several different big models also have to take turns being loaded.
+function teamWarning(ids) {
+  const members = ids.map(teamBot).filter(Boolean);
+  const heavy = members.filter((b) => { const f = modelInfo(b.model)?.fit; return f && (f.verdict === 'no' || f.verdict === 'tight'); });
+  if (heavy.length) return `${listWords(heavy.map((b) => `${b.name} (${b.model})`))}: ${heavy.length === 1 ? 'its model is' : 'their models are'} too big for this computer's free memory, so ${heavy.length === 1 ? 'its' : 'their'} turns may crawl or fail. A smaller model works better in a team.`;
+  const models = [...new Set(members.map((b) => b.model).filter(Boolean))];
+  const total = models.reduce((n, name) => n + (modelInfo(name)?.fit?.need_bytes || modelInfo(name)?.size || 0), 0);
+  const room = hardware ? (hardware.ram_available ?? hardware.ram_total) + (hardware.gpus || []).reduce((n, g) => n + g.vram_free, 0) : null;
+  if (models.length > 1 && room && total > room) return `These bots use ${models.length} different models that don't all fit in memory at once (about ${gb(total)} together), so each turn may have to load its model again, which is slow. Bots on the same model take turns much faster.`;
+  return '';
 }
 function validTeam() {
   $('#team-create').disabled = !teamDraft || teamDraft.members.length < 2 || !$('#team-name').value.trim() || !$('#team-goal').value.trim();
@@ -904,7 +1039,7 @@ function renderTeamView(force) {
   $('#team-goal-view').textContent = `Goal: ${t.goal}\n${t.members.map((m) => teamBot(m)?.name).filter(Boolean).join(' → ')} · ${t.turns} of ${t.max_turns} turns`;
   const tg = $('#team-toggle');
   tg.textContent = t.status === 'running' ? 'Stop' : t.status === 'idle' ? 'Start' : 'Continue';
-  tg.title = t.status === 'running' ? 'Stop after the bot that is speaking finishes' : `Let them work for up to ${t.max_turns} more turns`;
+  tg.title = t.status === 'running' ? 'Stop now: the bot that is speaking is interrupted, and gets its turn again when you continue' : `Let them work for up to ${t.max_turns} more turns`;
   const box = $('#team-msgs');
   const atEnd = force || box.scrollHeight - box.scrollTop - box.clientHeight < 120;
   const msgs = t.messages.map((m) => {
@@ -916,7 +1051,7 @@ function renderTeamView(force) {
       el('div', { class: 'm-bot' }, markdown(m.text)));
   });
   const who = t.current && teamBot(t.current);
-  if (who) msgs.push(el('div', { class: 't-msg' }, el('span', { class: 'avatar' }, avatar(who.shape, who.color, 30)), el('span', { class: 'who', text: `${who.name} is working…` }), el('div', { class: 'typing', 'aria-label': 'Working' }, el('span'), el('span'), el('span'))));
+  if (who) msgs.push(el('div', { class: 't-msg' }, el('span', { class: 'avatar' }, avatar(who.shape, who.color, 30)), el('span', { class: 'who', text: `${who.name} is working…` }), el('div', { class: 'working', id: 'team-working' }, ...workingView(progress.get(who.id)).filter(Boolean))));
   if (!msgs.length) msgs.push(el('div', { class: 'hello' }, el('div', { text: t.status === 'idle' ? 'Press Start and the team gets to work.' : 'Starting…' })));
   box.replaceChildren(...msgs);
   if (atEnd) box.scrollTop = box.scrollHeight;
@@ -1020,6 +1155,7 @@ function onState(s) {
   if (!s.profile || s.archived) { if (b && s.archived) refresh(); return; }
   const next = { id: s.id, name: s.profile.name, shape: s.profile.shape, color: s.profile.color, model: s.model, think: s.think, run_code: s.run_code, folder: s.cwd, status: s.status, preview: s.last_text, pending: s.pending.length, updated: s.updated, created: s.created };
   if (b) Object.assign(b, next); else bots.push(next);
+  if (s.status !== 'working' && !s.pending.length) progress.delete(s.id);
   renderBots();
   if (s.id === current) { updateTyping(); renderThink(); renderCode(); if (b && b.model !== next.model) renderModelSelect(); }
 }
@@ -1065,8 +1201,17 @@ async function boot() {
     const msg = JSON.parse(m.data);
     if (msg.kind === 'event') { if (msg.session === current) { render(msg.event); } return; }
     if (msg.kind === 'runtime') { runtime = msg; renderSetup(); if (msg.state === 'ready') loadModels(); return; }
+    if (msg.kind === 'progress') {
+      progress.set(msg.session, msg);
+      if (msg.session === current) updateTyping();
+      const t = teamOpen && teams.find((x) => x.id === teamOpen);
+      const w = $('#team-working');
+      if (t && t.current === msg.session && w) w.replaceChildren(...workingView(msg).filter(Boolean));
+      return;
+    }
     if (msg.kind === 'pull') {
       pulls.set(msg.name, msg);
+      renderTray();
       if (msg.done) maybeSwitchAfterUpgrade(msg);
       if (msg.done) { loadModels(); if (msg.error && msg.error !== 'cancelled') toast(`${msg.name}: ${msg.error}`); }
       renderSetup(); renderModelSelect(); renderModelsDialog();
@@ -1139,6 +1284,8 @@ $('#btn-back').onclick = () => document.getElementById('app').classList.remove('
 $('#btn-menu').onclick = () => { $('#menu').hidden = !$('#menu').hidden; };
 document.addEventListener('click', (e) => { if (!e.target.closest('#btn-menu') && (!e.target.closest('#menu') || e.target.closest('#menu button'))) $('#menu').hidden = true; });
 $('#btn-code').onclick = toggleCode;
+$('#btn-stop').onclick = stopReply;
+$('#dl-tray').onclick = () => $('#btn-models').click();
 $('#btn-think').onclick = async () => {
   const b = bot();
   if (!b) return;

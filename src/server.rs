@@ -67,10 +67,12 @@ pub fn router(d: Arc<Daemon>) -> Router {
         .route("/api/models/cancel", post(cancel_pull))
         .route("/api/models/delete", post(delete_model))
         .route("/api/models/test", post(test_model))
+        .route("/api/models/info", get(model_info))
         .route("/api/bots", get(list_bots).post(create_bot))
         .route("/api/bots/{id}/messages", get(history).post(send))
         .route("/api/bots/{id}/model", post(bot_model))
         .route("/api/bots/{id}/think", post(bot_think))
+        .route("/api/bots/{id}/stop", post(bot_stop))
         .route("/api/bots/{id}/run-code", post(bot_run_code))
         .route("/api/bots/{id}/delete", post(bot_delete))
         .route("/api/bots/{id}/undo", post(bot_undo))
@@ -324,6 +326,12 @@ struct Think {
     think: bool,
 }
 
+async fn bot_stop(State(d): D, Path(id): Path<String>) -> R<Value> {
+    let s = d.bot(&id)?;
+    d.stop_reply(&s);
+    Ok(Json(bot_json(&s)))
+}
+
 async fn bot_think(State(d): D, Path(id): Path<String>, Json(t): Json<Think>) -> R<Value> {
     let s = d.bot(&id)?;
     d.set_think(&s, t.think);
@@ -420,23 +428,101 @@ async fn bot_reveal(State(d): D, Path(id): Path<String>, body: Option<Json<Revea
     Ok(Json(json!({"ok": true})))
 }
 
+/// The fit verdict for a model of `weights` bytes (its download size), with `kv` bytes for its
+/// conversation when known.
+fn fit_json(room: &crate::hardware::Room, weights: u64, kv: Option<u64>) -> Value {
+    json!(crate::hardware::fit(
+        room,
+        crate::hardware::need(weights, kv),
+        weights
+    ))
+}
+
 async fn models(State(d): D) -> Json<Value> {
+    let pulls: Vec<_> = d.pulls.lock().unwrap().values().cloned().collect();
+    let found = tokio::task::spawn_blocking(|| {
+        (
+            crate::models::installed(),
+            crate::models::free_bytes(),
+            crate::hardware::summary(),
+        )
+    })
+    .await;
+    let (installed, error, free, hw) = match found {
+        Ok((Ok(m), free, hw)) => (m, None, free, Some(hw)),
+        Ok((Err(e), free, hw)) => (vec![], Some(e.to_string()), free, Some(hw)),
+        Err(e) => (vec![], Some(e.to_string()), None, None),
+    };
+    let (hardware, room, loaded) = match &hw {
+        Some((h, r, l)) => (crate::hardware::summary_json(h, l), *r, l.clone()),
+        None => (Value::Null, crate::hardware::Room::default(), vec![]),
+    };
+    let bots: Vec<(String, String)> = d
+        .bots()
+        .iter()
+        .filter_map(|s| {
+            let st = s.state();
+            Some((st.model?, st.title))
+        })
+        .collect();
+    let installed: Vec<Value> = installed
+        .into_iter()
+        .map(|mut m| {
+            let name = m["name"].as_str().unwrap_or_default().to_string();
+            let same = |b: &str| b == name || format!("{b}:latest") == name;
+            m["used_by"] = json!(bots
+                .iter()
+                .filter(|(model, _)| same(model))
+                .map(|(_, t)| t)
+                .collect::<Vec<_>>());
+            if let Some((_, size, vram)) = loaded.iter().find(|(n, _, _)| *n == name) {
+                m["loaded"] = json!({"size": size, "size_vram": vram});
+            }
+            if m["cloud"] != true {
+                m["fit"] = fit_json(
+                    &room,
+                    m["size"].as_u64().unwrap_or(0),
+                    m["kv_bytes"].as_u64(),
+                );
+            }
+            m
+        })
+        .collect();
     let suggested: Vec<Value> = crate::models::SUGGESTED
         .iter()
-        .map(|(name, size, tools, note)| json!({"name": name, "size": size, "bytes": crate::models::size_bytes(size), "tools": tools, "note": note}))
+        .map(|(name, size, tools, note)| {
+            let bytes = crate::models::size_bytes(size);
+            json!({"name": name, "size": size, "bytes": bytes, "tools": tools, "note": note,
+                "fit": bytes.map(|b| fit_json(&room, b, None))})
+        })
         .collect();
-    let pulls: Vec<_> = d.pulls.lock().unwrap().values().cloned().collect();
-    let found =
-        tokio::task::spawn_blocking(|| (crate::models::installed(), crate::models::free_bytes()))
-            .await;
-    let (installed, error, free) = match found {
-        Ok((Ok(m), free)) => (m, None, free),
-        Ok((Err(e), free)) => (vec![], Some(e.to_string()), free),
-        Err(e) => (vec![], Some(e.to_string()), None),
-    };
     Json(
-        json!({"installed": installed, "suggested": suggested, "pulls": pulls, "error": error, "free_bytes": free, "keep_free_bytes": crate::models::KEEP_FREE}),
+        json!({"installed": installed, "suggested": suggested, "pulls": pulls, "error": error, "free_bytes": free, "keep_free_bytes": crate::models::KEEP_FREE, "hardware": hardware}),
     )
+}
+
+#[derive(Deserialize)]
+struct InfoQuery {
+    name: String,
+}
+
+/// A model's download size and whether it would fit, before downloading it.
+async fn model_info(Query(q): Query<InfoQuery>) -> R<Value> {
+    let name = crate::models::normalize_name(&q.name);
+    if !crate::models::valid_name(&name) {
+        return Err(anyhow::anyhow!("not a valid model name").into());
+    }
+    let n = name.clone();
+    let (bytes, room) = tokio::task::spawn_blocking(move || {
+        (
+            crate::models::download_size(&n),
+            crate::hardware::summary().1,
+        )
+    })
+    .await?;
+    Ok(Json(
+        json!({"name": name, "bytes": bytes, "fit": bytes.map(|b| fit_json(&room, b, None))}),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -466,13 +552,13 @@ async fn test_model(Json(m): Json<ModelName>) -> R<Value> {
     Ok(Json(json!({"ok": true, "reply": reply, "seconds": secs})))
 }
 
-async fn delete_model(Json(m): Json<ModelName>) -> R<Value> {
-    if !crate::models::valid_name(&m.name) {
-        return Err(anyhow::anyhow!("not a valid model name").into());
-    }
-    let name = m.name.clone();
-    tokio::task::spawn_blocking(move || crate::models::delete(&name)).await??;
-    Ok(Json(json!({"deleted": m.name})))
+async fn delete_model(State(d): D, Json(m): Json<ModelName>) -> R<Value> {
+    let d2 = d.clone();
+    let name = m.name.trim().to_string();
+    let (switched, to) = tokio::task::spawn_blocking(move || d2.delete_model(&name)).await??;
+    Ok(Json(
+        json!({"deleted": m.name.trim(), "switched": switched, "to": to}),
+    ))
 }
 
 async fn automations(State(d): D) -> Json<Value> {
@@ -561,8 +647,16 @@ async fn hf_search(Query(q): Query<HfQuery>) -> R<Value> {
 
 /// The quantizations a Hugging Face GGUF repository offers, with their download sizes.
 async fn hf_quants(Query(q): Query<HfQuery>) -> R<Value> {
-    let found = tokio::task::spawn_blocking(move || crate::models::hf_quants(&q.repo)).await??;
-    Ok(Json(json!(found)))
+    let (mut found, room) = tokio::task::spawn_blocking(move || {
+        crate::models::hf_quants(&q.repo).map(|f| (f, crate::hardware::summary().1))
+    })
+    .await??;
+    for q in found["quants"].as_array_mut().into_iter().flatten() {
+        if let Some(b) = q["bytes"].as_u64() {
+            q["fit"] = fit_json(&room, b, None);
+        }
+    }
+    Ok(Json(found))
 }
 
 async fn stream(State(d): D) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {

@@ -1,7 +1,7 @@
 # Maintainer: build from a checkout:  cd packaging/linux && makepkg -si
 # Builds the Fleet-51 in this repository (no download), for Arch Linux and derivatives.
 pkgname=fleet51
-pkgver=0.5.9
+pkgver=0.6.0
 pkgrel=1
 pkgdesc='Your own fleet of private AI bots, running locally with Ollama'
 arch=('x86_64' 'aarch64')

@@ -224,9 +224,12 @@ impl Daemon {
         Ok(())
     }
 
+    /// Think goes with each message, so this takes effect from the next one without
+    /// interrupting a reply on its way.
     pub fn set_think(&self, s: &Arc<Session>, think: bool) {
-        s.emit(Ev::ThinkChanged { think });
-        s.send(Cmd::Restart);
+        if s.state().think != think {
+            s.emit(Ev::ThinkChanged { think });
+        }
     }
 
     /// Put the bot's folder back as it was at a checkpoint (before one of its replies).
@@ -296,7 +299,8 @@ impl Daemon {
         }
     }
 
-    /// Start downloading a model in the background; progress goes out on the live stream.
+    /// Start downloading a model in the background; progress goes out on the live stream. A
+    /// dropped connection is tried again by itself (Ollama carries on where it stopped).
     pub fn pull_model(self: &Arc<Self>, name: &str) -> Result<()> {
         if !crate::models::valid_name(name) {
             bail!("not a valid model name: {name}");
@@ -310,10 +314,7 @@ impl Daemon {
             let p = Pull {
                 name: name.into(),
                 status: "starting".into(),
-                completed: 0,
-                total: 0,
-                done: false,
-                error: None,
+                ..Default::default()
             };
             let _ = self.global.send(Live::Pull(p.clone()));
             pulls.insert(name.into(), p);
@@ -321,7 +322,11 @@ impl Daemon {
         let d = self.clone();
         let name = name.to_string();
         tokio::task::spawn_blocking(move || {
-            let (mut last_pct, mut last_status) = (u64::MAX, String::new());
+            let publish = |p: &Pull| {
+                d.pulls.lock().unwrap().insert(p.name.clone(), p.clone());
+                let _ = d.global.send(Live::Pull(p.clone()));
+            };
+            let cancelled = || d.cancelled.lock().unwrap().contains(&name);
             // Never fill the disk: check the size up front when the registry says it, else as
             // Ollama reports each part of the model.
             let free = crate::models::free_bytes();
@@ -330,46 +335,95 @@ impl Daemon {
                 Some(n) => crate::models::check_space(&name, n),
                 None => Ok(()),
             };
-            let mut parts = std::collections::HashMap::new();
             // No Hugging Face login, ever: a gated model is refused before Ollama starts on it.
-            let fits = fits.and_then(|()| crate::models::hf_check_public(&name));
-            let result = fits.and_then(|()| {
-                crate::models::pull(&name, |p| {
-                    if d.cancelled.lock().unwrap().remove(&name) {
+            let mut result = fits.and_then(|()| crate::models::hf_check_public(&name));
+            let mut meter = crate::models::Meter::default();
+            let mut attempt = 0;
+            while result.is_ok() {
+                attempt += 1;
+                let (mut last_pct, mut last_status, mut last_sent) =
+                    (u64::MAX, String::new(), std::time::Instant::now());
+                let r = crate::models::pull(&name, |p| {
+                    if cancelled() {
                         anyhow::bail!("cancelled");
                     }
-                    if size.is_none() && p.total > 0 && p.status.starts_with("pulling ") {
-                        parts.insert(p.status.clone(), p.total);
-                        let seen: u64 = parts.values().sum();
-                        if free.is_some_and(|f| seen + crate::models::KEEP_FREE > f) {
-                            crate::models::check_space(&name, seen)?;
-                        }
+                    let (completed, total, speed) = if p.status.starts_with("pulling ") {
+                        meter.update(&p.status, p.completed, p.total)
+                    } else {
+                        meter.update("", 0, 0)
+                    };
+                    if size.is_none() && free.is_some_and(|f| total + crate::models::KEEP_FREE > f)
+                    {
+                        crate::models::check_space(&name, total)?;
                     }
-                    let pct = (p.completed * 100).checked_div(p.total).unwrap_or(0);
-                    if pct != last_pct || p.status != last_status {
+                    let mut shown = p.clone();
+                    if total > 0 {
+                        shown.completed = completed;
+                        shown.total = size.unwrap_or(total).max(total);
+                    }
+                    shown.speed = speed;
+                    shown.eta = (speed > 0 && shown.total > shown.completed)
+                        .then(|| (shown.total - shown.completed) / speed);
+                    let pct = (shown.completed * 100)
+                        .checked_div(shown.total)
+                        .unwrap_or(0);
+                    if pct != last_pct
+                        || shown.status != last_status
+                        || last_sent.elapsed() > std::time::Duration::from_secs(2)
+                    {
                         last_pct = pct;
-                        last_status = p.status.clone();
-                        d.pulls.lock().unwrap().insert(name.clone(), p.clone());
-                        let _ = d.global.send(Live::Pull(p.clone()));
+                        last_status = shown.status.clone();
+                        last_sent = std::time::Instant::now();
+                        publish(&shown);
                     }
                     Ok(())
-                })
-            });
+                });
+                match r {
+                    Ok(()) => break,
+                    Err(e) if attempt < 5 && crate::models::retryable(&e.to_string()) => {
+                        let wait = 3u64 << attempt.min(4);
+                        let mut p = d
+                            .pulls
+                            .lock()
+                            .unwrap()
+                            .get(&name)
+                            .cloned()
+                            .unwrap_or_default();
+                        p.name = name.clone();
+                        p.speed = 0;
+                        p.eta = None;
+                        p.status = format!("connection lost; trying again in {wait} s");
+                        publish(&p);
+                        for _ in 0..wait * 4 {
+                            if cancelled() {
+                                break;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(250));
+                        }
+                        if cancelled() {
+                            result = Err(anyhow::anyhow!("cancelled"));
+                        }
+                    }
+                    Err(e) => result = Err(e),
+                }
+            }
+            d.cancelled.lock().unwrap().remove(&name);
             if result.is_ok() {
                 d.adopt_model(&name);
             }
             let mut pulls = d.pulls.lock().unwrap();
             let p = pulls.entry(name.clone()).or_insert_with(|| Pull {
                 name: name.clone(),
-                status: String::new(),
-                completed: 0,
-                total: 0,
-                done: false,
-                error: None,
+                ..Default::default()
             });
             p.done = true;
+            p.speed = 0;
+            p.eta = None;
             match result {
-                Ok(()) => p.status = "success".into(),
+                Ok(()) => {
+                    p.status = "success".into();
+                    p.completed = p.total;
+                }
                 Err(e) => {
                     p.status = "failed".into();
                     p.error = Some(e.to_string());
@@ -378,6 +432,57 @@ impl Daemon {
             let _ = d.global.send(Live::Pull(p.clone()));
         });
         Ok(())
+    }
+
+    /// Delete a model. Bots that used it move to another downloaded model (the default if it is
+    /// there), so none is left on a model that is gone. Returns their names and the new model.
+    pub fn delete_model(&self, name: &str) -> Result<(Vec<String>, Option<String>)> {
+        if !crate::models::valid_name(name) {
+            bail!("not a valid model name: {name}");
+        }
+        crate::models::delete(name)?;
+        self.pulls.lock().unwrap().remove(name);
+        let same =
+            |m: &str| m == name || format!("{m}:latest") == name || m == format!("{name}:latest");
+        let users: Vec<Arc<Session>> = self
+            .bots()
+            .into_iter()
+            .filter(|s| s.state().model.is_some_and(|m| same(&m)))
+            .collect();
+        if users.is_empty() {
+            return Ok((vec![], None));
+        }
+        let left = crate::models::installed().unwrap_or_default();
+        let local: Vec<String> = left
+            .iter()
+            .filter(|m| m["cloud"] != true)
+            .filter_map(|m| m["name"].as_str().map(str::to_string))
+            .collect();
+        let d = crate::runtime::DEFAULT_MODEL;
+        let next = local
+            .iter()
+            .find(|m| *m == d)
+            .or_else(|| local.first())
+            .cloned();
+        let mut names = vec![];
+        for s in users {
+            names.push(s.state().title);
+            if let Some(n) = &next {
+                let _ = self.set_model(&s, n);
+            }
+        }
+        Ok((names, next))
+    }
+
+    /// Stop the reply a bot is working on, and what is waiting for it.
+    pub fn stop_reply(&self, s: &Arc<Session>) {
+        if s.is_running() && s.send(Cmd::Cancel) {
+            return;
+        }
+        let st = s.state();
+        if !st.pending.is_empty() || st.open_turn.is_some() {
+            s.emit(Ev::Cancelled);
+        }
     }
 
     /// Find or set up Ollama in the background, then make sure there is a model and a bot.
@@ -507,9 +612,19 @@ pub async fn serve(home: Home, listen: &str) -> Result<()> {
     home.ensure()?;
     let token = home.token()?;
     let generation = hand_off(&home, &token).await;
-    let listener = tokio::net::TcpListener::bind(listen)
-        .await
-        .with_context(|| format!("binding {listen}"))?;
+    let listener = match tokio::net::TcpListener::bind(listen).await {
+        Ok(l) => l,
+        // Another program has the usual port. Fleet-51 finds itself through daemon.json (the
+        // app, `fleet51 open`), so any free port works.
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            let host = listen.rsplit_once(':').map_or("127.0.0.1", |(h, _)| h);
+            eprintln!("fleet51: {listen} is taken by another program; using a free port instead");
+            tokio::net::TcpListener::bind(format!("{host}:0"))
+                .await
+                .with_context(|| format!("binding {host}:0"))?
+        }
+        Err(e) => return Err(e).with_context(|| format!("binding {listen}")),
+    };
     let addr = listener.local_addr()?;
     let host = if addr.ip().is_unspecified() {
         "127.0.0.1".to_string()
